@@ -1,0 +1,10 @@
+# Script senders that do NOT call DdlJournal.RecordAttempt (INV-8c). Read by ScriptInstallSurfaceCensusTests.
+# Lane service-first-u8-stage2 (builder), 2026-10-10, ruling R5/A-15. A sender = an owner (async-aware) that executes a
+# DbCommand AND reaches SqlGoBatchSplitter.Split. OWN-AUDIT = its own body calls an AuditLogService method (checked from IL);
+# UNJOURNALED = it does not; REPORTED to the orchestrator, who rules each row. No row is NOT-A-SENDER: that is a ruling.
+# Profile: full = the sender is compiled only in the full profile; both = every profile.
+Sender	Status	Profile	Evidence
+SQLTriage.Data.Services.ServerConfigScriptService.RunAsync	OWN-AUDIT	full	Data/Services/ServerConfigScriptService.cs:351 _auditLog?.LogReportBundle("ConfigRollback", ...) AFTER the batches ran, and only on an apply that wrote a rollback script; no record before the first send
+SQLTriage.Data.Services.ServerConfigScriptService.RunScriptCoreAsync	UNJOURNALED	full	no audit call in its own body (Data/Services/ServerConfigScriptService.cs:861-); its callers log AFTER it returns: :582 LogReportBundle("RemediationChangeControl") and :798 LogReportBundle("RemediationApply")
+SQLTriage.Data.Services.ServerConfigReviewService.RunReviewForInstanceAsync	OWN-AUDIT	full	Data/Services/ServerConfigReviewService.cs:226 _auditLog?.LogReportBundle("ConfigUndoRebuilt", ...) AFTER the batches ran, and only when the server returned undo lines; no record before the first send
+SQLTriage.Data.Services.Remediation.DbatoolsRemediationExecutor.ExecuteMaintenanceSolutionInstallAsync	UNJOURNALED	full	no audit call in its own body (Data/Services/Remediation/DbatoolsRemediationExecutor.cs:1300-); its caller RemediationRunner records LogRemediationApproved BEFORE ExecuteAsync (Data/Services/Remediation/RemediationRunner.cs:249, ExecuteAsync :253) and LogRemediationApplied after; it became visible to this census when MaintenanceSolutionOpRenderer moved to the shared splitter (R1)

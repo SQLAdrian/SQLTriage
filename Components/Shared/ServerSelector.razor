@@ -1,0 +1,382 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@* ServerSelector — THE server picker (lane one-instance-selector-scales-to-many, 2026-10-15).
+   A fixed-width trigger showing the canonical name (ServerDisplayName) opens a popover with
+   type-to-filter, arrow/Enter/Escape and rows grouped by Environment (ServerSelectorList; the logic
+   is the pure ServerSelectorModel). The old "THE MODE locked 2026-05-18: chip grid ALWAYS" is
+   a chip grid does not scale to many instances.
+   Three modes, same parameter API as before:
+     Name mode   (Items == null): Servers list of strings, Selected/SelectedChanged.
+     Id mode     (Items != null): Items list of (Id, Label) tuples, SelectedId/SelectedIdChanged.
+     Global mode (Global = true): rendered once, by MainLayout. It shows and changes the APPLICATION's
+                 selection through IServerContextService.SelectInstanceAsync (INV-1) on execute_checks,
+                 owns the single first-load establish, and hides while the page renders its own
+                 page-scope ServerSelector (ruling R1), so a page shows exactly one selector.
+   Page modes are page-local view state: they start from the shared selection and never write it. *@
+@using SQLTriage.Data
+@using SQLTriage.Data.Services
+@implements IDisposable
+@inject ServerConnectionManager ConnectionManager
+@inject GlobalInstanceSelector InstanceSelector
+@inject IServerContextService ServerContext
+@inject AppUserState UserState
+@inject NavigationManager Navigation
+
+@if (Global)
+{
+    if (!ServerContext.PageOwnsSelector)
+    {
+        <div class="ss ss-global">
+            <span class="ss-global-label">Connected to:</span>
+            @* ruled 2026-08-02 (round 6), carried over from GlobalServerSelector. MainLayout renders
+               this on EVERY route, and the selection it changes is PROCESS-WIDE (the pair
+               GlobalInstanceSelector + ServerConnectionManager.CurrentServer, both singletons), so one
+               circuit's pick re-points the instance the NEXT operator's run will hit. execute_checks:
+               whoever may run a check may choose its target; whoever may run nothing may not
+               retarget it. A denied caller still SEES which server is current. *@
+            <ShellGate Permission="execute_checks">
+                <div class="ss-anchor">
+                    <button type="button" class="ss-trigger" title="@GlobalLabel" aria-haspopup="listbox"
+                            aria-expanded="@(_open ? "true" : "false")" @onclick="ToggleGlobal">
+                        <span class="ss-trigger-text">@GlobalLabel</span>
+                        <i class="fa-solid fa-chevron-down"></i>
+                    </button>
+                    @if (_open && _model != null)
+                    {
+                        <ServerSelectorList Model="_model" IsSelected="IsGlobalSelected" OnPick="PickGlobalAsync" OnClose="Close" />
+                    }
+                </div>
+            </ShellGate>
+            @if (!MaySelectInstance)
+            {
+                <span class="ss-readonly" title="@GlobalLabel">@GlobalLabel</span>
+            }
+            @if (HasSelection)
+            {
+                <span class="ss-db">(@ServerContext.CurrentDatabase)</span>
+            }
+            @if (_refusal != null)
+            {
+                <span class="ss-refusal" role="status"><i class="fa-solid fa-ban"></i> @_refusal</span>
+            }
+            @* R10 (seat change): the work view hides registered servers the free edition does not monitor,
+               so the one selector says how many and why (line 6); on a paid edition it counts the servers the v2 lease
+               does not cover (line 4, a flag only). ServerConnectionManager.SelectorCoverageLine is the one source. *@
+            @if (_coverageLine != null)
+            {
+                <span class="ss-coverage" role="status"><i class="fa-solid fa-circle-info"></i> @_coverageLine</span>
+            }
+            <button type="button" class="ss-manage" title="Manage Servers" @onclick='() => Navigation.NavigateTo("/servers")'>
+                <i class="fa-solid fa-server"></i>
+            </button>
+        </div>
+    }
+}
+else if (ItemCount == 0)
+{
+    <p class="ss-empty">No connections — <a href="/settings">add a server</a></p>
+}
+else
+{
+    <div class="ss ss-page">
+        <div class="ss-anchor">
+            <button type="button" class="ss-trigger" title="@PageLabel" aria-haspopup="listbox"
+                    aria-expanded="@(_open ? "true" : "false")" @onclick="TogglePage">
+                <span class="ss-trigger-text">@PageLabel</span>
+                <i class="fa-solid fa-chevron-down"></i>
+            </button>
+            @if (_open && _model != null)
+            {
+                <ServerSelectorList Model="_model" IsSelected="IsPageSelected" OnPick="PickPageAsync" OnClose="ClosePage" />
+            }
+        </div>
+    </div>
+}
+
+@code {
+    // ── Parameters (the pre-2026-10-15 API, unchanged, plus Global) ───────────
+
+    /// <summary>Ordered list of server display names to present (name mode).</summary>
+    [Parameter]
+    public IReadOnlyList<string> Servers { get; set; } = Array.Empty<string>();
+
+    /// <summary>Id/Label pairs for id-keyed mode. When non-null, the component lists Label but
+    /// returns Id. Existing callers that only pass Servers leave this null.</summary>
+    [Parameter] public IReadOnlyList<(string Id, string Label)>? Items { get; set; }
+
+    /// <summary>Currently selected connection Id in id-keyed mode. Null / empty = "All servers".</summary>
+    [Parameter] public string? SelectedId { get; set; }
+
+    /// <summary>Raised when the selected Id changes. Null = "All servers".</summary>
+    [Parameter] public EventCallback<string?> SelectedIdChanged { get; set; }
+
+    /// <summary>Currently selected server name. Null / empty = nothing selected.</summary>
+    [Parameter] public string? Selected { get; set; }
+
+    /// <summary>Raised when the single-select value changes.</summary>
+    [Parameter] public EventCallback<string?> SelectedChanged { get; set; }
+
+    /// <summary>When true a pick toggles membership of <see cref="SelectedMany"/> (name mode).</summary>
+    [Parameter] public bool AllowMultiple { get; set; } = false;
+
+    /// <summary>Currently selected servers when AllowMultiple is true.</summary>
+    [Parameter] public IReadOnlyList<string> SelectedMany { get; set; } = Array.Empty<string>();
+
+    /// <summary>Raised when the multi-select set changes.</summary>
+    [Parameter] public EventCallback<IReadOnlyList<string>> SelectedManyChanged { get; set; }
+
+    /// <summary>When true, the list starts with an "All servers" entry, selected when nothing else is
+    /// (default-is-destiny). Single-select pages leave this false.</summary>
+    [Parameter] public bool AllowAllScope { get; set; } = false;
+
+    /// <summary>DEPRECATED / no-op. Retained only so existing call-sites keep compiling.</summary>
+    [Parameter] public int DropdownFallbackThreshold { get; set; } = 12;
+
+    /// <summary>Trigger text while nothing is selected (page modes).</summary>
+    [Parameter] public string? Placeholder { get; set; }
+
+    /// <summary>True only in MainLayout: the application's one selector (see the file header).</summary>
+    [Parameter] public bool Global { get; set; }
+
+    // ── State ─────────────────────────────────────────────────────────────────
+
+    private bool _open;
+    private ServerSelectorModel? _model;
+    private string? _refusal;
+    private bool _claimedPage;
+    private bool _startedFromShared;
+    private string? _coverageLine;   // R10: Global mode only; recomputed on load, on a shared change and when the list opens
+
+    /// <summary>R10: the ONE place the selector's line is computed (all three triggers call it), so mutation r10a
+    /// (this body never asks) reaches every path a render takes. Guard: ServerSelectorRenderTests.</summary>
+    private void RefreshCoverageLine() => _coverageLine = Global ? ConnectionManager.SelectorCoverageLine() : null;
+
+    /// <summary>Retargets the PROCESS-WIDE selection — see the note beside the Global trigger.</summary>
+    private bool MaySelectInstance => UserState != null && UserState.IsAuthorized("execute_checks");
+
+    private bool IsIdMode => Items != null;
+
+    private int ItemCount => IsIdMode ? Items!.Count : Servers.Count;
+
+    // ── The shared selection, read (never written) by every mode ──────────────
+
+    /// <summary>The selected server, in its owning record's spelling, or null.</summary>
+    private string? SharedServer()
+    {
+        var enabled = ConnectionManager.GetEnabledConnections();
+        var current = ConnectionManager.CurrentServer;
+        var owned = SelectedServerResolver.TargetFor(enabled, InstanceSelector.SelectedInstance);
+        if (owned != null && (current == null || owned.Record.Id == current.Id)) return owned.Server;
+        return current?.GetServerList().FirstOrDefault();
+    }
+
+    private bool HasSelection => ConnectionManager.CurrentServer != null;
+
+    private string GlobalLabel =>
+        ServerDisplayName.ForSelection(ConnectionManager.GetEnabledConnections(), ConnectionManager.CurrentServer,
+            InstanceSelector.SelectedInstance);
+
+    private bool IsGlobalSelected(ServerSelectorItem item) =>
+        !item.IsAll && string.Equals(item.Key, SharedServer(), StringComparison.OrdinalIgnoreCase);
+
+    // ── Page-mode labels and selection ────────────────────────────────────────
+
+    private string PageLabel
+    {
+        get
+        {
+            if (AllowMultiple && !IsIdMode && SelectedMany.Count > 0)
+                return SelectedMany.Count == 1 ? ServerDisplayName.Label(SelectedMany[0]) : SelectedMany.Count + " servers selected";
+            var key = IsIdMode ? SelectedId : Selected;
+            if (string.IsNullOrEmpty(key))
+                return AllowAllScope ? ServerSelectorModel.AllLabel : (Placeholder ?? "Select a server");
+            var items = PageItems();
+            var hit = items.FirstOrDefault(i => string.Equals(i.Key, key, IsIdMode ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase));
+            return hit?.Label ?? ServerDisplayName.Label(key);
+        }
+    }
+
+    private bool IsPageSelected(ServerSelectorItem item)
+    {
+        if (item.IsAll) return IsIdMode ? string.IsNullOrEmpty(SelectedId) : (string.IsNullOrEmpty(Selected) && SelectedMany.Count == 0);
+        if (AllowMultiple && !IsIdMode) return SelectedMany.Contains(item.Key, StringComparer.OrdinalIgnoreCase);
+        return IsIdMode
+            ? string.Equals(item.Key, SelectedId, StringComparison.Ordinal)
+            : string.Equals(item.Key, Selected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private IReadOnlyList<ServerSelectorItem> PageItems()
+    {
+        var records = ConnectionManager.GetConnections();
+        return IsIdMode ? ServerSelectorModel.FromIdItems(Items, records) : ServerSelectorModel.FromNames(Servers, records);
+    }
+
+    // ── Lifecycle ─────────────────────────────────────────────────────────────
+
+    protected override void OnInitialized()
+    {
+        InstanceSelector.OnInstanceChanged += OnSharedInstanceChanged;
+        ConnectionManager.OnConnectionChanged += OnSharedChanged;
+        ServerContext.OnServerChanged += OnSharedChanged;
+        if (Global)
+        {
+            RefreshCoverageLine();
+            ServerContext.OnPageSelectorChanged += OnSharedChanged;
+            // THE single first-load establish (INV-1): the manager refuses it once a server is selected.
+            _ = ServerContext.EstablishAsync();
+        }
+        else
+        {
+            ServerContext.ClaimPageSelector();
+            _claimedPage = true;
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (Global) return;
+
+        if (IsIdMode)
+        {
+            // Unhappy-path: one server -> no busywork.
+            if (Items!.Count == 1 && string.IsNullOrEmpty(SelectedId))
+                _ = SelectedIdChanged.InvokeAsync(Items[0].Id);
+            else if (!_startedFromShared && !AllowAllScope && string.IsNullOrEmpty(SelectedId) && Items.Count > 1)
+            {
+                _startedFromShared = true;
+                var shared = SharedServer();
+                var currentId = ConnectionManager.CurrentServer?.Id;
+                var hit = Items.FirstOrDefault(i => string.Equals(i.Label, shared, StringComparison.OrdinalIgnoreCase));
+                if (string.IsNullOrEmpty(hit.Id)) hit = Items.FirstOrDefault(i => string.Equals(i.Id, currentId, StringComparison.Ordinal));
+                if (!string.IsNullOrEmpty(hit.Id)) _ = SelectedIdChanged.InvokeAsync(hit.Id);
+            }
+        }
+        else
+        {
+            if (Servers.Count == 1 && string.IsNullOrEmpty(Selected))
+                _ = SelectNameAsync(Servers[0]);
+            else if (!_startedFromShared && !AllowAllScope && !AllowMultiple && string.IsNullOrEmpty(Selected) && Servers.Count > 1)
+            {
+                // Ruling R1: a page-scope picker STARTS from the shared selection; only the Global-mode pick changes the selection.
+                _startedFromShared = true;
+                var shared = SharedServer();
+                var hit = Servers.FirstOrDefault(s => string.Equals(s, shared, StringComparison.OrdinalIgnoreCase));
+                if (hit != null) _ = SelectedChanged.InvokeAsync(hit);
+            }
+        }
+
+        if (_open) _model = new ServerSelectorModel(PageItems(), AllowAllScope);
+    }
+
+    private void OnSharedInstanceChanged(string _) => OnSharedChanged();
+
+    private void OnSharedChanged() => InvokeAsync(() =>
+    {
+        RefreshCoverageLine();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        if (InstanceSelector != null) InstanceSelector.OnInstanceChanged -= OnSharedInstanceChanged;
+        if (ConnectionManager != null) ConnectionManager.OnConnectionChanged -= OnSharedChanged;
+        if (ServerContext != null)
+        {
+            ServerContext.OnServerChanged -= OnSharedChanged;
+            ServerContext.OnPageSelectorChanged -= OnSharedChanged;
+            if (_claimedPage) ServerContext.ReleasePageSelector();
+        }
+    }
+
+    // ── Open / close ──────────────────────────────────────────────────────────
+
+    private void ToggleGlobal()
+    {
+        if (_open) { Close(); return; }
+        RefreshCoverageLine();
+        _model = new ServerSelectorModel(ServerSelectorModel.FromRecords(ConnectionManager.GetEnabledConnections()), allowAll: false);
+        _model.Highlight(SharedServer());
+        _open = true;
+    }
+
+    private void TogglePage()
+    {
+        if (_open) { Close(); return; }
+        _model = new ServerSelectorModel(PageItems(), AllowAllScope);
+        _model.Highlight(IsIdMode ? (string.IsNullOrEmpty(SelectedId) ? null : SelectedId) : (string.IsNullOrEmpty(Selected) ? null : Selected));
+        _open = true;
+    }
+
+    private void Close()
+    {
+        _open = false;
+        _model = null;
+    }
+
+    /// <summary>The page branch's Escape: a distinct name so the shell census keys it apart from the gated Global one.</summary>
+    private void ClosePage() => Close();
+
+    // ── Picks ─────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The Global pick: the ONE caller-directed write of the application's selection. The gate is the
+    /// FIRST statement (RbacRound6RegressionTests drives this handler as a denied circuit), then the
+    /// paired write, which refuses both edges or sets both (INV-1, InstanceSelectionCensusTests).
+    /// </summary>
+    private async Task PickGlobalAsync(ServerSelectorItem item)
+    {
+        if (!MaySelectInstance) return;
+        var outcome = await ServerContext.SelectInstanceAsync(
+            item.Key, ConnectionRetargetGrant.ForCaller(UserState, "execute_checks"));
+        _refusal = outcome.Applied ? null : outcome.RefusedBecause;
+        Close();
+    }
+
+    private async Task PickPageAsync(ServerSelectorItem item)
+    {
+        if (item.IsAll)
+        {
+            await SelectAllAsync();
+            Close();
+            return;
+        }
+
+        if (IsIdMode)
+            await SelectedIdChanged.InvokeAsync(item.Key);
+        else
+            await SelectNameAsync(item.Key);
+
+        // Multi-select keeps the list open so several can be toggled in one visit.
+        if (!(AllowMultiple && !IsIdMode)) Close();
+    }
+
+    private async Task SelectNameAsync(string server)
+    {
+        if (AllowMultiple)
+        {
+            var current = SelectedMany.ToList();
+            if (current.Contains(server, StringComparer.OrdinalIgnoreCase))
+                current.RemoveAll(s => string.Equals(s, server, StringComparison.OrdinalIgnoreCase));
+            else
+                current.Add(server);
+            await SelectedManyChanged.InvokeAsync(current.AsReadOnly());
+        }
+        else
+        {
+            await SelectedChanged.InvokeAsync(server);
+        }
+    }
+
+    private async Task SelectAllAsync()
+    {
+        if (IsIdMode)
+        {
+            await SelectedIdChanged.InvokeAsync(null);
+        }
+        else
+        {
+            await SelectedChanged.InvokeAsync(null);
+            if (AllowMultiple)
+                await SelectedManyChanged.InvokeAsync(Array.Empty<string>());
+        }
+    }
+}

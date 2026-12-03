@@ -1,0 +1,160 @@
+/* EvalFailurePanel.css - styles for Components/Shared/EvalFailurePanel.razor.
+ *
+ * Extracted from 17 inline style="" attributes 2026-09-08, after the merge-push run for
+ * dbfa9a34 failed UiDebtRatchetTests.No_source_razor_file_grew_its_inline_style_count
+ * (total 3804 vs frozen 3787; this file was the only one that grew). The ratchet's preferred
+ * remedy is a CSS class rather than raising the baseline, and CLAUDE.md's 2026-08-30/31
+ * extraction convention is one sheet per page/component, @imported by app.css.
+ *
+ * EVERY selector is prefixed .efp- ON PURPOSE. app.css hoists this file globally, so a bare
+ * selector here restyles every page in the app - which is exactly how a hoisted .empty-state
+ * rule silently relaid out three unrelated pages (AdvancedReporting.css, 2026-08-31 d9f5ea1).
+ * Censused before writing: no .efp- or eval-failure selector existed anywhere in the tree.
+ *
+ * Declarations were byte-for-byte the ones that were inline; that was a move, not a restyle.
+ *
+ * 2026-11-16 (lane eval-failure-panel-groups-by-server-and-cause): the panel is now a native
+ * details element that opens collapsed, one row per server and cause. Added: the summary and
+ * chevron rules, the body's height cap (the body scrolls, the page does not grow), and the
+ * member list. The head's bottom margin applies only while the panel is open. Two selectors
+ * start with the summary element and still name an .efp- class, so they stay scoped.
+ */
+
+.efp-banner {
+    margin-bottom: 16px;
+    padding: 12px 16px;
+    border-radius: 8px;
+    background: rgba(255, 159, 10, 0.08);
+    border: 1px solid var(--orange, #ff9f0a);
+}
+
+.efp-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+summary.efp-head {
+    cursor: pointer;
+    list-style: none;
+}
+
+summary.efp-head::-webkit-details-marker {
+    display: none;
+}
+
+.efp-banner[open] > .efp-head {
+    margin-bottom: 10px;
+}
+
+.efp-chevron {
+    color: var(--text-muted);
+    font-size: 12px;
+    flex-shrink: 0;
+}
+
+.efp-banner[open] > .efp-head .efp-chevron {
+    transform: rotate(90deg);
+}
+
+.efp-summary-text {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.efp-icon {
+    color: var(--orange, #ff9f0a);
+    flex-shrink: 0;
+}
+
+.efp-title {
+    color: var(--text);
+}
+
+.efp-sub {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.efp-body {
+    max-height: 40vh;
+    overflow-y: auto;
+}
+
+.efp-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.efp-head-row {
+    text-align: left;
+    color: var(--text-muted);
+}
+
+.efp-th {
+    padding: 4px 8px;
+    font-weight: 600;
+}
+
+.efp-row {
+    border-top: 1px solid var(--border);
+}
+
+.efp-row > .efp-td {
+    vertical-align: top;
+}
+
+.efp-td {
+    padding: 4px 8px;
+}
+
+.efp-td-server {
+    font-family: monospace;
+}
+
+.efp-td-muted {
+    color: var(--text-muted);
+}
+
+.efp-td-since {
+    white-space: nowrap;
+}
+
+.efp-last-error {
+    display: block;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.efp-members {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.efp-members > summary {
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.efp-member {
+    padding: 2px 0;
+}
+
+.efp-member-name {
+    color: var(--text);
+    margin-right: 8px;
+}
+
+.efp-member-reason {
+    margin-right: 8px;
+}
+
+.efp-member-since {
+    margin-right: 6px;
+}
+
+.efp-count {
+    opacity: 0.7;
+}

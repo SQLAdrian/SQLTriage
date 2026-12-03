@@ -1,0 +1,44 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using SQLTriage.Data.Services
+@implements IDisposable
+@inject CaptureOverheadRegistry Captures
+
+@* Invariant I3 (lane server-capture-nopants-gate, 2026-10-09): while an Extended Events capture the product started
+   is running, every page says so, in Adrian's words: it "may cause unexpected overhead". One line per capture.
+   The registry is written by XEventService on start / stop / drop. Tests: CaptureOverheadNoticeTests. *@
+@if (_captures.Count > 0)
+{
+    <div class="capture-overhead-banner" role="status">
+        @foreach (var c in _captures)
+        {
+            <div>
+                <i class="fa-solid fa-triangle-exclamation"></i>
+                The capture <strong>@c.SessionName</strong> is running on <strong>@c.Server</strong>.
+                It may cause unexpected overhead on this server. Stop it on the Extended Events page.
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private IReadOnlyList<RunningCapture> _captures = Array.Empty<RunningCapture>();
+
+    protected override void OnInitialized()
+    {
+        _captures = Captures.Captures;
+        Captures.Changed += OnChanged;
+    }
+
+    private void OnChanged()
+    {
+        // K16: the registry raises this on XEventService's thread; the markup reads _captures, so it changes on the
+        // dispatcher only (EventSubscriptionDispatcherCensusTests).
+        _ = InvokeAsync(() =>
+        {
+            _captures = Captures.Captures;
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => Captures.Changed -= OnChanged;
+}

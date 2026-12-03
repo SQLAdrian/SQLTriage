@@ -1,0 +1,55 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@*
+    The Settings Azure section in SQLDBA.ORG default-drop mode (lane service-first-U6). Read-only: the account,
+    container and prefix are code (SqldbaDefaultUpload), and the token comes from the SQLTriage bundle at the moment of
+    upload. No parameter carries the token, so this markup cannot show it. Census: SettingsSqldbaDefaultRenderTests.
+    Inert by design: it injects no service, and Review / Switch only raise OnReview / OnSwitchToOwnStorage; Pages/Settings.razor
+    acts behind its page gate. Listed in RbacComponentGateCensusTests.InertInteractiveComponents, and
+    TheInertListIsActuallyInert goes red if a service call lands here.
+*@
+
+<div class="settings-field" data-sqldba-default-panel>
+    <label>Upload Destination</label>
+    <p class="sqldba-panel-text">@PanelText</p>
+    <div class="sqldba-panel-target">
+        <div>Storage account: <code>@Account</code></div>
+        <div>Container: <code>@Container</code></div>
+        <div>Folder: <code>@Prefix</code></div>
+    </div>
+    @if (!string.IsNullOrEmpty(UnavailableReason))
+    {
+        <p data-sqldba-unavailable class="sqldba-panel-unavailable">
+            <i class="fa-solid fa-triangle-exclamation sqldba-panel-unavailable-icon"></i>@UnavailableReason
+        </p>
+    }
+    @if (ConsentStale)
+    {
+        @* INV-U6-11: uploads are paused until the user agrees again; Review opens the consent window for the current
+           edition. Census: SettingsSqldbaDefaultRenderTests.A_stale_consent_shows_the_reason_and_Review. *@
+        <button class="settings-btn sqldba-panel-review" data-sqldba-review @onclick="OnReview">Review</button>
+    }
+    <button class="settings-btn sqldba-panel-switch" @onclick="OnSwitchToOwnStorage">Switch to my own storage</button>
+</div>
+
+@code {
+    /// <summary>The panel's sentence, verbatim (brief r6, B-13): it names no storage tier, because a customer install
+    /// uploads to the paid container and every other install to the community one.</summary>
+    internal const string PanelText =
+        "Uploads go to SQLDBA.ORG storage. Your SQLTriage bundle supplies the upload token, and this page never shows it.";
+
+    /// <summary>Why the drop is unavailable (no token, or a token for another container); null when configured.</summary>
+    [Parameter] public string? UnavailableReason { get; set; }
+
+    [Parameter] public string Account { get; set; } = default!;
+    [Parameter] public string Container { get; set; } = default!;
+    [Parameter] public string Prefix { get; set; } = default!;
+
+    /// <summary>The consent on record does not cover the container uploads now go to (AzureBlobExportService.SqldbaConsentStale).</summary>
+    [Parameter] public bool ConsentStale { get; set; }
+
+    /// <summary>Opens the consent window again (Settings sets _showSqldbaConsent).</summary>
+    [Parameter] public EventCallback OnReview { get; set; }
+
+    /// <summary>Back to the user's own storage: the page shows its own fields again, and the next Save clears the marker.</summary>
+    [Parameter] public EventCallback OnSwitchToOwnStorage { get; set; }
+}

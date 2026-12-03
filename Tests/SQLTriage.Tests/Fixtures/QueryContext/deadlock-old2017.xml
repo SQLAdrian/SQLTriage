@@ -1,0 +1,28 @@
+<deadlock><victim-list><victimProcess id="process20257861088"/></victim-list><process-list><process id="process20257861088" taskpriority="5" logused="264" waitresource="PAGE: 12:1:3296 " waittime="1185" ownerId="111756975" transactionname="user_transaction" lasttranstarted="2026-10-14T23:19:56.630" XDES="0x20b0c480490" lockMode="S" schedulerid="21" kpid="54264" status="suspended" spid="55" sbid="0" ecid="0" priority="-5" trancount="1" lastbatchstarted="2026-10-14T23:19:56.630" lastbatchcompleted="2026-10-14T23:19:56.630" lastattention="1900-01-01T00:00:00.630" clientapp="SQLCMD" hostname="scrubbed-host" hostpid="0" loginname="scrubbed-login" isolationlevel="read committed (2)" xactid="111756975" currentdb="12" lockTimeout="4294967295" clientoption1="538968096" clientoption2="128056"><executionStack><frame procname="SQLTriageLane_QDrill.dbo.usp_QDrill_CustomerTotal" line="3" stmtstart="138" stmtend="408" sqlhandle="0x03000c00f704cd06e6778001e3b4000001000000000000000000000000000000000000000000000000000000">
+SELECT COUNT(*) AS orders, SUM(o.Amount) AS total
+FROM dbo.Orders AS o
+WHERE o.CustomerCode = @code AND 1 = (SELECT 1)
+OPTION (MAXDOP 1    </frame><frame procname="adhoc" line="9" stmtstart="638" stmtend="736" sqlhandle="0x02000000a17766005668de87db5725c943902fe73482220d0000000000000000000000000000000000000000">
+unknown    </frame></executionStack><inputbuf>
+-- Deadlock pair, session A (the planted heavy query is the statement that waits; A is the victim).
+-- Run at the same moment as deadlock-b.sql, from a second shell.
+SET NOCOUNT ON;
+SET DEADLOCK_PRIORITY LOW;
+USE SQLTriageLane_QDrill;
+BEGIN TRAN;
+UPDATE dbo.Ledger SET v = v + 1 WHERE Id = 1;
+WAITFOR DELAY '00:00:03';
+EXEC dbo.usp_QDrill_CustomerTotal @code = 'C00042';
+COMMIT;
+   </inputbuf></process><process id="process2025705eca8" taskpriority="0" logused="144" waitresource="KEY: 12:72057594043170816 (8194443284a0)" waittime="1177" ownerId="111756984" transactionname="user_transaction" lasttranstarted="2026-10-14T23:19:56.647" XDES="0x201fe28c490" lockMode="X" schedulerid="9" kpid="21448" status="suspended" spid="58" sbid="0" ecid="0" priority="0" trancount="2" lastbatchstarted="2026-10-14T23:19:56.643" lastbatchcompleted="2026-10-14T23:19:56.643" lastattention="1900-01-01T00:00:00.643" clientapp="SQLCMD" hostname="scrubbed-host" hostpid="0" loginname="scrubbed-login" isolationlevel="read committed (2)" xactid="111756984" currentdb="12" lockTimeout="4294967295" clientoption1="538968096" clientoption2="128056"><executionStack><frame procname="adhoc" line="7" stmtstart="38" stmtend="142" sqlhandle="0x02000000cac6fd2aa270ad249c5ba9060f840758d52b2a910000000000000000000000000000000000000000">
+unknown    </frame><frame procname="adhoc" line="7" stmtstart="490" stmtend="576" sqlhandle="0x0200000088077f0d816e011e1fa35c5395f5c18e5bbf53500000000000000000000000000000000000000000">
+unknown    </frame></executionStack><inputbuf>
+-- Deadlock pair, session B: holds a row of dbo.Orders that A's scan needs, then asks for A's Ledger row.
+SET NOCOUNT ON;
+USE SQLTriageLane_QDrill;
+BEGIN TRAN;
+UPDATE dbo.Orders SET Filler = 'y' WHERE OrderId = 100000;
+WAITFOR DELAY '00:00:03';
+UPDATE dbo.Ledger SET v = v + 1 WHERE Id = 1;
+COMMIT;
+   </inputbuf></process></process-list><resource-list><pagelock fileid="1" pageid="3296" dbid="12" subresource="FULL" objectname="SQLTriageLane_QDrill.dbo.Orders" id="lock202578e9c80" mode="IX" associatedObjectId="72057594043105280"><owner-list><owner id="process2025705eca8" mode="IX"/></owner-list><waiter-list><waiter id="process20257861088" mode="S" requestType="wait"/></waiter-list></pagelock><keylock hobtid="72057594043170816" dbid="12" objectname="SQLTriageLane_QDrill.dbo.Ledger" indexname="PK_QDrill_Ledger" id="lock201f2dd9b00" mode="X" associatedObjectId="72057594043170816"><owner-list><owner id="process20257861088" mode="X"/></owner-list><waiter-list><waiter id="process2025705eca8" mode="X" requestType="wait"/></waiter-list></keylock></resource-list></deadlock>

@@ -1,0 +1,22 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@* U8 C11.3 (INV-8g): the "Trust this server's certificate" offer after a connection test failed on a certificate.
+   Parameter-only so it renders without the Servers page's services. The button shows only when the last test named a
+   certificate failure (FixHints.OffersCertificateTrust) AND the caller may change server records (manage_servers).
+   The handler's effect is ServerCertificateTrust.TrustAfterError. Guard: ServersTrustButtonRenderTests. *@
+@if (Servers is { Count: > 0 } && CanTrust)
+{
+    <div class="certificate-trust-offer" data-cert-trust-offer="1">
+        <small>Certificate not trusted for: @string.Join(", ", Servers)</small>
+        <button type="button" class="btn btn-sm btn-warning" @onclick="OnTrust">Trust this server's certificate</button>
+    </div>
+}
+
+@code {
+    /// <summary>The servers whose last test failed on a certificate.</summary>
+    [Parameter] public IReadOnlyList<string>? Servers { get; set; }
+
+    /// <summary>True when the caller holds manage_servers.</summary>
+    [Parameter] public bool CanTrust { get; set; }
+
+    [Parameter] public EventCallback OnTrust { get; set; }
+}

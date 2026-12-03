@@ -1,0 +1,38 @@
+# P2 record, new2022 (lane live-timeline-chips-4b builder-rest2, 2026-11-28T02:10:12Z to 2026-11-28T02:11:59Z, re-made for small-gate correction SG2
+# with the small gate's tight server-side poll, gate/sql/maint.ps1 adapted as builder-rest2/maint.ps1; raw log meta evidence
+# live-timeline-chips-4b-2026-11-28/builder-rest2/maint-new2022.log). One line per distinct (command, statement) seen by a
+# server-side loop polling sys.dm_exec_requests for the statement's session with no wait between polls, for the whole run,
+# each statement issued from inside the scratch database, from master and from another user database. Scratch database
+# 520 MB data and 264 MB log, FULL recovery; DBCC CHECKDB ran 1,279 to 3,552 ms.
+# Columns: command <TAB> statement <TAB> family|harness (harness: the session's own EXECUTE before a statement starts or
+# AWAITING COMMAND after it) <TAB> issued from (db, master, other) <TAB> DB_NAME seen (every name seen; target = the database
+# worked on, other = the other user database). Read by LiveChipMathTests.C6a_the_maint_commands_are_exactly_the_p2_records
+# (census 6(a), a tripwire over this file).
+ALTER INDEX	ALTER INDEX REBUILD	family	db,master,other	master,other,target
+ALTER INDEX	ALTER INDEX REORGANIZE	family	db,master,other	master,other,target
+AWAITING COMMAND	ALTER INDEX REBUILD	harness	other	other
+AWAITING COMMAND	ALTER INDEX REORGANIZE	harness	master	master
+AWAITING COMMAND	BACKUP DATABASE	harness	db,master,other	master,other,target
+AWAITING COMMAND	BACKUP LOG	harness	db,other	other,target
+AWAITING COMMAND	DBCC CHECKDB	harness	db,other	other,target
+AWAITING COMMAND	DBCC CHECKTABLE	harness	db,master,other	master,other,target
+BACKUP DATABASE	BACKUP DATABASE	family	db,master,other	master,msdb,other,target
+BACKUP LOG	BACKUP LOG	family	db,master,other	master,msdb,other,target
+CREATE INDEX	CREATE INDEX	family	db,master,other	master,target
+DBCC ALLOC CHECK	DBCC CHECKDB	family	db,master,other	target
+DBCC CHECKCATALOG	DBCC CHECKDB	family	db,master,other	target
+DBCC QDS REPAIR	DBCC CHECKDB	family	db,master,other	target
+DBCC SSB CHECK	DBCC CHECKDB	family	db,master,other	target
+DBCC SYS CHECK	DBCC CHECKDB	family	db,master,other	target
+DBCC TABLE CHECK	DBCC CHECKDB	family	db,master,other	target
+DBCC TABLE CHECK	DBCC CHECKTABLE	family	db,master,other	target
+DBCC	ALTER INDEX REORGANIZE	family	db,master,other	master,other,target
+DBCC	DBCC CHECKDB	family	db,master,other	master,other,target
+DBCC	DBCC CHECKTABLE	family	db,master,other	master,other,target
+EXECUTE	ALTER INDEX REBUILD	harness	db,master,other	master,other,target
+EXECUTE	ALTER INDEX REORGANIZE	harness	db,master	master,target
+EXECUTE	BACKUP DATABASE	harness	db,other	other,target
+EXECUTE	BACKUP LOG	harness	db,master	master,target
+EXECUTE	CREATE INDEX	harness	db,master	master,target
+EXECUTE	DBCC CHECKDB	harness	db,master,other	master,other,target
+EXECUTE	DBCC CHECKTABLE	harness	other	other

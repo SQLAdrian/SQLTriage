@@ -1,0 +1,161 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@*
+    The live timeline's two lanes (lane live-sessions-timeline-lanes, step 2b, small build; meta
+    evidence/live-sessions-timeline-2026-11-19/BRIEF-step2b-live-timeline-lanes.md, section 4.1). Parameters only: it
+    injects no service (RbacComponentGateCensusTests needs no edge) and reads nothing but the ring it is given. Every
+    shape and every attribute value comes from LiveLaneGeometry (pure, invariant culture, pinned by
+    LiveLaneGeometryTests). SVG with classes only: no style attribute, no fill or stroke attribute, no double rendered
+    here; the colours are in wwwroot/css/SessionsTimeline.css. Classes only, NOT Sparkline's in-razor number
+    formatting or its fill attribute (critic ruling X7). Step 3 (Adrian's lane-axis request, rows Y1 to Y7): each lane has a
+    y axis on its LEFT, an HTML column beside the stretched SVG (2b's V2: text in it would be squashed), two grid lines
+*@
+
+<div class="live-lanes">
+    <div class="live-lane-title">Working sessions, by what they wait on <span class="live-lane-scale">(top: @_shape.Work.YMaxLabel@(_shape.CoreNote.Length > 0 ? "; " + _shape.CoreNote : ""))</span></div>
+    <div class="live-lane-row">
+    <div class="live-lane-yaxis" aria-hidden="true">
+        <span class="live-lane-ylabel live-lane-ytop">@_shape.Work.YAxis.Top<span class="live-lane-yunit">@_shape.Work.YAxis.Unit</span></span>
+        <span class="live-lane-ylabel">@_shape.Work.YAxis.Half</span>
+        <span class="live-lane-ylabel">@_shape.Work.YAxis.Bottom</span>
+    </div>
+    <svg class="live-lane-plot live-lane-work" viewBox="@_shape.Work.ViewBox" preserveAspectRatio="none" role="img" aria-label="Working sessions over the last 15 minutes">
+        @* Render ruling V1: the idle-in-transaction band is hatched in every mode; its colours come from CSS classes. *@
+        <defs>
+            <pattern id="live-hatch-idletran" class="live-hatch" patternUnits="userSpaceOnUse" width="8" height="8" patternTransform="rotate(45)">
+                <line class="live-hatch-line" x1="0" y1="0" x2="0" y2="8" />
+            </pattern>
+        </defs>
+        @foreach (var g in _shape.Work.Grid)
+        {
+            <line class="@g.Class" x1="@g.X1" y1="@g.Y1" x2="@g.X2" y2="@g.Y2" />
+        }
+        @foreach (var b in _shape.Work.NotKept)
+        {
+            <rect class="@b.Class" x="@b.X" y="@b.Y" width="@b.Width" height="@b.Height" />
+        }
+        @foreach (var b in _shape.Work.NotRead)
+        {
+            <rect class="@b.Class" x="@b.X" y="@b.Y" width="@b.Width" height="@b.Height" />
+        }
+        @foreach (var a in _shape.Work.Areas)
+        {
+            <polygon class="@a.Class" points="@a.Points" />
+        }
+        @foreach (var l in _shape.Work.Lines)
+        {
+            <polyline class="@l.Class" points="@l.Points" />
+        }
+        @foreach (var p in _shape.Work.Points)
+        {
+            @* Render ruling V2: a lone sample is a zero-length segment with a round cap, so the stretched SVG cannot squash it. *@
+            <polyline class="@p.Class" points="@(p.Cx + " " + p.Cy + " " + p.Cx + " " + p.Cy)" />
+        }
+        @if (_shape.Work.CoreLine is { } core)
+        {
+            <line class="@core.Class" x1="@core.X1" y1="@core.Y1" x2="@core.X2" y2="@core.Y2" />
+        }
+        @if (_shape.Work.Cursor is { } wc)
+        {
+            <line class="@wc.Class" x1="@wc.X1" y1="@wc.Y1" x2="@wc.X2" y2="@wc.Y2" />
+        }
+    </svg>
+    <div class="live-lane-ycore" aria-hidden="true">
+        @if (_shape.CoreLabel.Length > 0)
+        {
+            <span class="live-lane-core-label" data-frac="@_shape.CoreFrac">@_shape.CoreLabel</span>
+        }
+    </div>
+    </div>
+    <div class="live-lane-legend">
+        @foreach (var band in LiveLaneGeometry.LaneBands)
+        {
+            <span class="live-lane-key"><span class="live-lane-swatch @LiveLaneGeometry.BandClass(band)"></span>@LiveLaneGeometry.BandLabel(band)</span>
+        }
+        @if (_shape.Work.CoreLine != null)
+        {
+            <span class="live-lane-key"><span class="live-lane-swatch live-lane-cores-swatch"></span>cores</span>
+        }
+    </div>
+
+    <div class="live-lane-title">CPU percent <span class="live-lane-scale">(top: @_shape.Cpu.YMaxLabel)</span></div>
+    <div class="live-lane-row">
+    <div class="live-lane-yaxis live-lane-yaxis-cpu" aria-hidden="true">
+        <span class="live-lane-ylabel">@_shape.Cpu.YAxis.Top</span>
+        <span class="live-lane-ylabel">@_shape.Cpu.YAxis.Half</span>
+        <span class="live-lane-ylabel">@_shape.Cpu.YAxis.Bottom</span>
+    </div>
+    <svg class="live-lane-plot live-lane-cpu" viewBox="@_shape.Cpu.ViewBox" preserveAspectRatio="none" role="img" aria-label="CPU percent over the last 15 minutes">
+        @foreach (var g in _shape.Cpu.Grid)
+        {
+            <line class="@g.Class" x1="@g.X1" y1="@g.Y1" x2="@g.X2" y2="@g.Y2" />
+        }
+        @foreach (var b in _shape.Cpu.NotKept)
+        {
+            <rect class="@b.Class" x="@b.X" y="@b.Y" width="@b.Width" height="@b.Height" />
+        }
+        @foreach (var b in _shape.Cpu.NotRead)
+        {
+            <rect class="@b.Class" x="@b.X" y="@b.Y" width="@b.Width" height="@b.Height" />
+        }
+        @foreach (var a in _shape.Cpu.Areas)
+        {
+            <polygon class="@a.Class" points="@a.Points" />
+        }
+        @foreach (var l in _shape.Cpu.Lines)
+        {
+            <polyline class="@l.Class" points="@l.Points" />
+        }
+        @foreach (var p in _shape.Cpu.Points)
+        {
+            <polyline class="@p.Class" points="@(p.Cx + " " + p.Cy + " " + p.Cx + " " + p.Cy)" />
+        }
+        @if (_shape.Cpu.Cursor is { } cc)
+        {
+            <line class="@cc.Class" x1="@cc.X1" y1="@cc.Y1" x2="@cc.X2" y2="@cc.Y2" />
+        }
+        @foreach (var m in _shape.Marks)
+        {
+            var index = m.Index;
+            <rect class="@m.Class" x="@m.X" y="@(SQLTriage.Data.Services.CssSvgNum.F(LiveLaneGeometry.LaneHeight))" width="@m.Width" height="@(SQLTriage.Data.Services.CssSvgNum.F(LiveLaneGeometry.AxisHeight))" @onclick="() => OnMarkClick.InvokeAsync(index)" />
+        }
+        @foreach (var t in _shape.Ticks)
+        {
+            <line class="live-lane-tick" x1="@t.X" y1="@(SQLTriage.Data.Services.CssSvgNum.F(LiveLaneGeometry.LaneHeight))" x2="@t.X" y2="@(SQLTriage.Data.Services.CssSvgNum.F(LiveLaneGeometry.LaneHeight + 4))" />
+        }
+    </svg>
+    <div class="live-lane-ycore" aria-hidden="true"></div>
+    </div>
+    @* Render ruling V2: the time-axis labels are HTML under lane two, not text in the stretched SVG. *@
+    <div class="live-axis">
+        @foreach (var t in _shape.Ticks)
+        {
+            <span class="live-axis-label" data-frac="@t.Frac">@t.Label</span>
+        }
+    </div>
+    <div class="live-lane-legend">
+        <span class="live-lane-key"><span class="live-lane-swatch live-cpu-sql-swatch"></span>SQL Server, per tick</span>
+        <span class="live-lane-key"><span class="live-lane-swatch live-cpu-machine-swatch"></span>@_shape.MachineCpuLegend</span>
+        <span class="live-lane-key"><span class="live-lane-swatch live-lane-notread-swatch"></span>gap (not read)</span>
+        <span class="live-lane-key"><span class="live-lane-swatch live-lane-mark-swatch"></span>saved blocking event</span>
+        <span class="live-lane-key"><span class="live-lane-swatch live-lane-notkept-swatch"></span>not kept</span>
+        <span class="live-lane-key">time axis: server time</span>
+    </div>
+</div>
+
+@code {
+    /// <summary>The sampler's ring for one server, oldest first (LiveSessionSampler.GetRing). Read only.</summary>
+    [Parameter] public IReadOnlyList<LiveSample> Ring { get; set; } = Array.Empty<LiveSample>();
+
+    /// <summary>Step 2b, 4.2: the pinned sample's ServerUtc (null = Live). The page's LiveCursor owns it.</summary>
+    [Parameter] public DateTime? CursorUtc { get; set; }
+
+    /// <summary>Step 2b, 4.3: the blocking incidents to mark on the time axis (the page reads them; this draws them).</summary>
+    [Parameter] public IReadOnlyList<LiveMarkIncident>? Marks { get; set; }
+
+    /// <summary>Step 2b, 4.3: a click on a mark, with the incident's index in <see cref="Marks"/>.</summary>
+    [Parameter] public EventCallback<int> OnMarkClick { get; set; }
+
+    private LiveLanesShape _shape = LiveLaneGeometry.Build(Array.Empty<LiveSample>());
+
+    protected override void OnParametersSet() => _shape = LiveLaneGeometry.Build(Ring ?? Array.Empty<LiveSample>(), CursorUtc, Marks);
+}

@@ -1,0 +1,83 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using SQLTriage.Data
+@using SQLTriage.Data.Services
+@inject AlertDefinitionService Definitions
+@implements IDisposable
+
+@* Lane service-first-U3 (INV-N1, E29a, r6 B-04). In the free edition the background collectors that feed this
+   page are off until "Watch my servers and pop up alerts" is on, so the page says so rather than showing old or
+   Lane desktop-defers-to-service (INV-DS5, F6, F12, A2): the SAME notice says when this install's SQLTriage service
+   runs monitoring instead of this window (any edition), and when the service is another build and both are watching.
+   DeferredOnly: a page that never showed the free-edition line shows only the service lines.
+   Stage 2 (S2-2): the lines are computed in markup, and DeferredOnly never changes, so Blazor would never re-render this
+   notice when the deferral flips on an open page. It therefore subscribes to HostRole.StateChanged (the ONE change source,
+   raised when a fresh host probe differs) and re-renders on it; it unsubscribes when disposed. S2-3: every line names the
+   host from the lease's kind (the service, or a server console started with --server).
+   Guards: AlertNotificationBannerRenderTests (one render row per page that shows the free-edition line) and
+   DesktopDefersRenderTests (the service lines, the host-kind wording, and T5b: the notice follows a flip). *@
+@{
+    var gate = AlertEngineGate.Gate<AlertEvaluationService>(null, BuildModules.Community, Definitions);
+    var host = HostRole.Status();
+}
+@if (gate == EngineGate.CommunitySwitchOff)
+{
+    @if (!DeferredOnly)
+    {
+        <div class="free-state-banner" role="status">
+            <span class="free-state-banner-icon"><i class="fa-solid fa-plug-circle-xmark"></i></span>
+            <span class="free-state-banner-text">Live data is off. Turn on @AlertEngineGate.SwitchLabel in Settings &gt; General.</span>
+        </div>
+    }
+}
+else if (gate == EngineGate.DeferredToHost)
+{
+    <div class="free-state-banner" role="status" data-host-role="deferred">
+        <span class="free-state-banner-icon"><i class="fa-solid fa-server"></i></span>
+        <span class="free-state-banner-text">@DeferredLine(host.Lease)</span>
+    </div>
+}
+else if (host.Verdict == LeaseVerdict.BuildMismatch && host.Lease != null)
+{
+    <div class="free-state-banner" role="status" data-host-role="build-mismatch">
+        <span class="free-state-banner-icon"><i class="fa-solid fa-code-compare"></i></span>
+        <span class="free-state-banner-text">@MismatchLine(host.Lease, HostRole.OwnBuild)</span>
+    </div>
+}
+
+@code {
+    /// <summary>Show only the service lines (a page that never carried the free-edition line).</summary>
+    [Parameter] public bool DeferredOnly { get; set; }
+
+    /// <summary>S2-2: follow the one change source, so an open page shows the deferral as it is now.</summary>
+    protected override void OnInitialized() => HostRole.StateChanged += OnHostStateChanged;
+
+    private void OnHostStateChanged()
+    {
+        try { _ = InvokeAsync(StateHasChanged).ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted); }
+        catch (Exception) { /* the renderer is gone: Dispose unsubscribes */ }
+    }
+
+    public void Dispose() => HostRole.StateChanged -= OnHostStateChanged;
+
+    /// <summary>INV-DS5 and A2 (Adrian 2026-10-07): who runs monitoring, since when, at which tier, and (for the service
+    /// only) whose settings. S2-3: the host is named from the lease's kind. B-NOTICE (the service-tier borrow lane,
+    /// 2026-11-10): when the lease names a Full state the tier clause is the shared ServiceTierCopy sentence, which says
+    /// "demo" for a demo mint; otherwise the lease's tier name as before. A display member: it is on the allow-list of the
+    /// reader census named at HostRole.DecideBorrow. Render rows: DesktopDefersRenderTests.</summary>
+    internal static string DeferredLine(HostEngineLease? lease)
+    {
+        var kind = lease?.HostKind;
+        var since = lease == null ? "" : ", running since " + lease.StartedUtc.ToLocalTime().ToString("g");
+        var tier = HostRole.ServiceTierOf(lease) is { } hostTier ? ServiceTierCopy.NoticeClause(hostTier)
+            : string.IsNullOrWhiteSpace(lease?.LicenceTier) ? "" : " It runs at the " + lease!.LicenceTier + " tier.";
+        var account = kind == HostEngineLease.KindServer ? ""
+            : " Scheduled report settings (company name, draft watermark, colour-blind mode) come from the service's Windows account.";
+        return "Monitoring is running in " + HostRole.HostName(kind) + " (build " + (lease?.Build.ToString() ?? "?") + since + "). "
+            + "This window shows what " + HostRole.HostShortName(kind) + " records and takes over by itself if "
+            + HostRole.HostShortName(kind) + " stops." + tier + account;
+    }
+
+    /// <summary>F12 (ruled): a build mismatch does not defer, and says so. S2-3: the host is named from the lease's kind.</summary>
+    internal static string MismatchLine(HostEngineLease lease, int windowBuild)
+        => HostRole.Capitalised(HostRole.HostName(lease.HostKind)) + " is build " + lease.Build + ", this window is build " + windowBuild + ": both are watching.";
+}

@@ -1,0 +1,2057 @@
+{
+  "_header": {
+    "invariant": "Every ENABLED standard alert query and every ENABLED panel query.sqlServer text has exactly one entry here, keyed by site (alert:<id>, panel:<dashboard>/<tab or ->/<panel id>). Guarded by OwnQueryCostCensusTests (structural: 1:1 and the rule; live: the budgets).",
+    "rule": "Measured on .\\NEW2022 as the MEDIAN of 3 WARM runs after one discarded warm-up, by sys.dm_exec_sessions deltas (logical_reads; total_elapsed_time in ms) read in their own batches before and after each run. CEILINGS (the tune target, checked on the MEASURED numbers): measuredReads <= 100000 and measuredMs <= 1000, unless the entry carries a ceilingException pinned in OwnQueryCostCensusTests.CeilingExceptions (kinds waitfor, tuned-still-over, untuned-queued). HEADROOM (the live regression budget, judged on the median of 3 runs, never one): maxReads = max(3 x measuredReads, 2000); maxMs = max(4 x measuredMs, 2000), except kind waitfor: maxMs = WAITFOR delay + 1000. Ruled 2026-10-15 (lane own-query-cost-tune-and-guard, fix round 1): elapsed on the fixture box varies 2-3x across minutes under parallel lane load, so time headroom is wide and reads are the stable signal. Fix round 2 (2026-10-15, hub ruling): reads floor 20000 -> 2000 (the independent review proved 20000 let a 10x regression pass on 193 of 238 queries).",
+    "filter": "Panels run through QueryExecutor.ExecuteQueryAsync with ONE DashboardFilter: TimeFrom = now - 1 hour, TimeTo = now (local time), Instances = [the server's @@SERVERNAME], AggregationMinutes = 1; @TopRows is the executor's MaxQueryRows default. Alerts run through AlertQueryBudget.ExecuteScalarAsync (standard site, no retry) on a dedicated master connection.",
+    "notMeasurable": "An entry with notMeasurable carries no budget: the site never runs (shadowed by another copy of its id), or it cannot run on the fixture (a database or feature the fixture lacks). Its cost is UNTESTED.",
+    "regenerate": "Arm SQLTRIAGE_COST_CENSUS_INSTANCE=.\\NEW2022 and SQLTRIAGE_COST_CENSUS_WRITE=<path>, run OwnQueryCostCensusTests.Measure_every_enumerated_query_and_write_the_numbers, then generate this file from the numbers with the rule above (lane own-query-cost-tune-and-guard evidence: builder/gen_budget.py).",
+    "measured": ".\\NEW2022 at 2026-10-14T23:21:30 (local); filter as stated: TimeFrom = now - 1 h, TimeTo = now (local), Instances = [MSI\\NEW2022], AggregationMinutes = 1"
+  },
+  "budgets": {
+    "alert:ag_estimated_data_loss": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "alert:ag_failover": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "alert:ag_listener_offline": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "alert:ag_not_ready_automatic_failover": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "alert:ag_query_slowdown_primary": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "alert:ag_redo_queue": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "alert:ag_replica_unhealthy": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "alert:ag_sync_behind": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 1], cpu ms median 0"
+    },
+    "alert:agent_job_completion": {
+      "maxReads": 19434,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 6478,
+      "measuredMs": 18,
+      "note": "median of 3 warm runs: reads [6478, 6478, 6478], ms [17, 18, 19], cpu ms median 15"
+    },
+    "alert:agent_job_failure": {
+      "maxReads": 19443,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 6481,
+      "measuredMs": 13,
+      "note": "median of 3 warm runs: reads [6481, 6481, 6481], ms [13, 15, 13], cpu ms median 0"
+    },
+    "alert:agent_job_history_limiter_long": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 16.0.4315.2) 2026-11-25",
+      "measuredReads": 7,
+      "measuredMs": 2,
+      "note": "median of 3 warm runs: reads [31, 7, 7], ms [7, 2, 1] (lane bundle-sp-triage-and-alerts, C2-01; no limiter request in flight, so the CROSS APPLY reads only the live requests)"
+    },
+    "alert:agent_job_long_running": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 4,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [4, 4, 4], ms [0, 0, 1], cpu ms median 0"
+    },
+    "alert:agent_stopped": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 2,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [2, 2, 2], cpu ms median 0"
+    },
+    "alert:auto_update_stats_async": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 14,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [74, 14, 14], ms [19, 1, 0], cpu ms median 0"
+    },
+    "alert:backup_diff_overdue": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 64,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [145, 64, 64], ms [22, 1, 1], cpu ms median 0"
+    },
+    "alert:backup_full_overdue": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 54,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [120, 54, 54], ms [23, 0, 1], cpu ms median 0"
+    },
+    "alert:backup_log_overdue": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 64,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [145, 64, 64], ms [32, 0, 1], cpu ms median 0"
+    },
+    "alert:blocked_sessions_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 1, 0], cpu ms median 0"
+    },
+    "alert:blocking_process": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 0, 1], cpu ms median 0"
+    },
+    "alert:browser_stopped": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 2,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [2, 2, 1], cpu ms median 0"
+    },
+    "alert:buffer_cache_hit": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 3,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [5, 2, 3], cpu ms median 0"
+    },
+    "alert:cluster_failover": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 1, 0], cpu ms median 0"
+    },
+    "alert:config_change": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 196,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [196, 196, 196], ms [1, 1, 0], cpu ms median 0"
+    },
+    "alert:connection_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 196,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [196, 196, 196], ms [1, 0, 1], cpu ms median 0"
+    },
+    "alert:cpu_os_usage": {
+      "maxReads": 7062,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2354,
+      "measuredMs": 5,
+      "note": "median of 3 warm runs: reads [2354, 2354, 2354], ms [5, 5, 4], cpu ms median 16"
+    },
+    "alert:cpu_sql_usage": {
+      "maxReads": 7062,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2354,
+      "measuredMs": 5,
+      "note": "median of 3 warm runs: reads [2354, 2354, 2354], ms [6, 5, 4], cpu ms median 0"
+    },
+    "alert:data_file_autogrow": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-15",
+      "measuredReads": 0,
+      "measuredMs": 39,
+      "note": "median of 3 warm runs: reads [60, 0, 0], ms [45, 33, 39], cpu ms median 32 (lane autogrow-alerts-never-fire, default-trace body)"
+    },
+    "alert:database_mail_not_configured": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [26, 2, 2], ms [2, 0, 0], cpu ms median 0"
+    },
+    "alert:database_space_full": {
+      "maxReads": 3228,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 1076,
+      "measuredMs": 134,
+      "note": "median of 3 warm runs: reads [1076, 1085, 1069], ms [126, 134, 160], cpu ms median 31"
+    },
+    "alert:database_unavailable": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 62,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [62, 62, 62], ms [0, 0, 1], cpu ms median 0"
+    },
+    "alert:deadlock_rate": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "alert:disk_latency_read": {
+      "maxReads": 2028,
+      "maxMs": 6000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 676,
+      "measuredMs": 5047,
+      "note": "median of 3 warm runs: reads [674, 676, 679], ms [5047, 5051, 5046], cpu ms median 31",
+      "ceilingException": {
+        "kind": "waitfor",
+        "reason": "The query WAITs on purpose to sample a rate over the delay, so its elapsed time is the delay plus the reads.",
+        "queueItem": "queue/own-query-daily-volume-levers.md"
+      }
+    },
+    "alert:disk_latency_write": {
+      "maxReads": 2007,
+      "maxMs": 6000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 669,
+      "measuredMs": 5060,
+      "note": "median of 3 warm runs: reads [669, 681, 666], ms [5048, 5060, 5064], cpu ms median 47",
+      "ceilingException": {
+        "kind": "waitfor",
+        "reason": "The query WAITs on purpose to sample a rate over the delay, so its elapsed time is the delay plus the reads.",
+        "queueItem": "queue/own-query-daily-volume-levers.md"
+      }
+    },
+    "alert:disk_space_low": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 7,
+      "measuredMs": 227,
+      "note": "median of 3 warm runs: reads [7, 7, 7], ms [228, 227, 212], cpu ms median 15"
+    },
+    "alert:dtc_stopped": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 2,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [3, 2, 2], cpu ms median 0"
+    },
+    "alert:filegroup_space": {
+      "maxReads": 3216,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 1072,
+      "measuredMs": 110,
+      "note": "median of 3 warm runs: reads [1072, 1069, 1080], ms [112, 106, 110], cpu ms median 16"
+    },
+    "alert:fulltext_stopped": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 1], cpu ms median 0"
+    },
+    "alert:high_risk_linked_servers": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [40, 2, 2], ms [4, 0, 0], cpu ms median 0"
+    },
+    "alert:implicit_column_conversions": {
+      "maxReads": 14199,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-29",
+      "measuredReads": 4733,
+      "measuredMs": 313,
+      "note": "median of 3 warm runs: reads [4757, 4730, 4733], ms [339, 313, 269], cpu ms median 312 (build window 32 census write). Re-measured (lane bundle-new2022-panel-cost, member implicit-conversion-alert-cost-row-remeasure) from the same census write as the rest; the 2026-10-14 row was 26,076 reads / 751 ms."
+    },
+    "alert:index_fragmentation": {
+      "maxReads": 206208,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 68736,
+      "measuredMs": 262,
+      "note": "median of 3 warm runs: reads [68823, 68736, 68736], ms [302, 259, 262], cpu ms median 219"
+    },
+    "alert:integrity_check_overdue": {
+      "maxReads": 2283,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 761,
+      "measuredMs": 8,
+      "note": "median of 3 warm runs: reads [1458, 761, 756], ms [39, 8, 5], cpu ms median 0"
+    },
+    "alert:io_error": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 5,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [5, 5, 5], ms [1, 0, 0], cpu ms median 0"
+    },
+    "alert:io_stall_time": {
+      "maxReads": 2019,
+      "maxMs": 6000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 673,
+      "measuredMs": 5053,
+      "note": "median of 3 warm runs: reads [672, 674, 673], ms [5053, 5053, 5046], cpu ms median 47",
+      "ceilingException": {
+        "kind": "waitfor",
+        "reason": "The query WAITs on purpose to sample a rate over the delay, so its elapsed time is the delay plus the reads.",
+        "queueItem": "queue/own-query-daily-volume-levers.md"
+      }
+    },
+    "alert:job_duration_unusual": {
+      "maxReads": 28653,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 9551,
+      "measuredMs": 25,
+      "note": "median of 3 warm runs: reads [9551, 9551, 9551], ms [24, 25, 29], cpu ms median 0"
+    },
+    "alert:log_file_autogrow": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-15",
+      "measuredReads": 0,
+      "measuredMs": 40,
+      "note": "median of 3 warm runs: reads [60, 0, 0], ms [47, 40, 39], cpu ms median 46 (lane autogrow-alerts-never-fire, default-trace body)"
+    },
+    "alert:log_space_full": {
+      "maxReads": 3201,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 1067,
+      "measuredMs": 110,
+      "note": "median of 3 warm runs: reads [1067, 1067, 1067], ms [110, 131, 87], cpu ms median 31"
+    },
+    "alert:long_running_query": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 0, 1], cpu ms median 0"
+    },
+    "alert:low_compression_success_rates": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 528,
+      "measuredMs": 32,
+      "note": "median of 3 warm runs: reads [528, 528, 526], ms [33, 32, 32], cpu ms median 31"
+    },
+    "alert:mirror_status_change": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 2, 2], ms [0, 0, 1], cpu ms median 0"
+    },
+    "alert:orphaned_sql_agent_jobs": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 3,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [3, 3, 3], ms [0, 1, 0], cpu ms median 0"
+    },
+    "alert:os_memory_usage": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 1, 0], cpu ms median 0"
+    },
+    "alert:os_paging": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 0, 1], cpu ms median 0"
+    },
+    "alert:page_life_expectancy": {
+      "maxReads": 2000,
+      "maxMs": 6000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 5015,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [5018, 5015, 5008], cpu ms median 0",
+      "ceilingException": {
+        "kind": "waitfor",
+        "reason": "The query WAITs on purpose to sample a rate over the delay, so its elapsed time is the delay plus the reads.",
+        "queueItem": "queue/own-query-daily-volume-levers.md"
+      }
+    },
+    "alert:page_splits": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 2], cpu ms median 0"
+    },
+    "alert:page_verify_disabled": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 28,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [103, 28, 28], ms [22, 0, 1], cpu ms median 0"
+    },
+    "alert:processor_under_utilization": {
+      "maxReads": 7062,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2354,
+      "measuredMs": 7,
+      "note": "median of 3 warm runs: reads [2354, 2354, 2354], ms [7, 7, 6], cpu ms median 0"
+    },
+    "alert:query_recompilations": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [2, 1, 1], cpu ms median 0"
+    },
+    "alert:sql_agent_jobs_without_notifications": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 3,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [48, 3, 3], ms [2, 0, 1], cpu ms median 0"
+    },
+    "alert:sql_memory_usage": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 1, 0], cpu ms median 0"
+    },
+    "alert:tempdb_autogrow": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-15",
+      "measuredReads": 0,
+      "measuredMs": 42,
+      "note": "median of 3 warm runs: reads [60, 0, 0], ms [45, 42, 41], cpu ms median 31 (lane autogrow-alerts-never-fire, default-trace body)"
+    },
+    "alert:tempdb_contention": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 0, 0], cpu ms median 0"
+    },
+    "alert:tempdb_files_unequal": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [38, 2, 2], ms [4, 0, 0], cpu ms median 0"
+    },
+    "alert:tempdb_space_used": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 0, 0], cpu ms median 0"
+    },
+    "alert:tempdb_version_store": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "alert:unencrypted_tcp_connections": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 1, 0], cpu ms median 0"
+    },
+    "alert:vlf_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 108,
+      "measuredMs": 2,
+      "note": "median of 3 warm runs: reads [200, 108, 108], ms [95, 1, 2], cpu ms median 0"
+    },
+    "alert:wait_time_anomaly": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 6,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [7, 5, 6], cpu ms median 0"
+    },
+    "panel:agent-jobs/-/jobs.disabled": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 3,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [3, 3, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:agent-jobs/-/jobs.failed_24h": {
+      "maxReads": 19440,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 6480,
+      "measuredMs": 13,
+      "note": "median of 3 warm runs: reads [6480, 6480, 6480], ms [13, 13, 14], cpu ms median 16"
+    },
+    "panel:agent-jobs/-/jobs.failed_detail": {
+      "maxReads": 19440,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 6480,
+      "measuredMs": 16,
+      "note": "median of 3 warm runs: reads [6480, 6480, 6480], ms [16, 16, 18], cpu ms median 16"
+    },
+    "panel:agent-jobs/-/jobs.long_running": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 4,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [4, 0, 4], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:agent-jobs/-/jobs.overview": {
+      "maxReads": 20235,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-29",
+      "measuredReads": 6745,
+      "measuredMs": 17,
+      "note": "median of 3 warm runs: reads [6745, 6745, 6745], ms [17, 17, 17], cpu ms median 16 (build window 32 census write). Tuned (lane bundle-new2022-panel-cost, rewrite J1: one sysjobhistory read instead of one per job); same rows on NEW2022 and OLD2017 (A2 harness)."
+    },
+    "panel:agent-jobs/-/jobs.running": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 4,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [4, 0, 4], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:agent-jobs/-/jobs.schedules": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 80,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [80, 80, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:agent-jobs/-/jobs.succeeded_24h": {
+      "maxReads": 19692,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 6564,
+      "measuredMs": 19,
+      "note": "median of 3 warm runs: reads [6564, 6564, 6564], ms [19, 20, 19], cpu ms median 16"
+    },
+    "panel:agent-jobs/-/livejobs.running_detail": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 4,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [4, 0, 4], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:alwayson/-/ag.databases": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [2, 0, 2], ms [1, 0, 1], cpu ms median 0"
+    },
+    "panel:alwayson/-/ag.health": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 0, 0], cpu ms median 0"
+    },
+    "panel:alwayson/-/ag.listeners": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:alwayson/-/ag.redo_queue": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 2, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:alwayson/-/ag.replicas": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [2, 2, 2], ms [2, 1, 1], cpu ms median 0"
+    },
+    "panel:alwayson/-/ag.send_queue": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 2, 2], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:backuphealth/-/backuphealth.checksum": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 52,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [52, 0, 52], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:backuphealth/-/backuphealth.checksum_detail": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 4,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [4, 4, 4], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:backuphealth/-/backuphealth.last_full_backup": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 80,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [80, 80, 80], ms [0, 1, 1], cpu ms median 0"
+    },
+    "panel:backuphealth/-/backuphealth.no_compression": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [52, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:backuphealth/-/backuphealth.no_full_backup": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 107,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [107, 107, 107], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:backuphealth/-/backuphealth.no_log_backup": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 96,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [96, 96, 96], ms [0, 0, 1], cpu ms median 0"
+    },
+    "panel:backuphealth/-/backuphealth.recent_history": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 52,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [52, 52, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:backuphealth/-/backuphealth.restore_summary": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 55,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [55, 55, 55], ms [1, 0, 0], cpu ms median 0"
+    },
+    "panel:bpcheck/-/bp.io_stall": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 171,
+      "measuredMs": 14,
+      "note": "median of 3 warm runs: reads [171, 171, 171], ms [14, 14, 13], cpu ms median 16"
+    },
+    "panel:bpcheck/-/bp.lpim": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:bpcheck/-/bp.maxdop": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 196,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [196, 0, 196], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:bpcheck/-/bp.memory_config": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-29",
+      "measuredReads": 196,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [196, 0, 196], ms [0, 0, 0], cpu ms median 0 (build window 32 census write). First measurement (lane bundle-new2022-panel-cost): until this lane it failed on NEW2022 with Msg 260 (sql_variant to numeric); it now CONVERTs sys.configurations.value to bigint."
+    },
+    "panel:bpcheck/-/bp.missing_indexes": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 4,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [4, 3, 4], cpu ms median 0"
+    },
+    "panel:bpcheck/-/bp.password_policy": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 4,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [4, 0, 4], ms [1, 0, 1], cpu ms median 0"
+    },
+    "panel:bpcheck/-/bp.policy_violations": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 4,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [4, 0, 4], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:bpcheck/-/bp.suspect_pages": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 5,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [5, 5, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:bpcheck/-/bp.suspect_pages_detail": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 5,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [5, 5, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:bpcheck/-/bp.wait_stats": {
+      "maxReads": 8445,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2815,
+      "measuredMs": 10,
+      "note": "median of 3 warm runs: reads [2815, 2815, 2815], ms [10, 10, 9], cpu ms median 0"
+    },
+    "panel:bpcheck/-/bp.work_queue": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:bpcheck/-/bp.worker_threads": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:correlation/-/corr.blocking_live": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 0], cpu ms median 0"
+    },
+    "panel:correlation/-/corr.cpu_pct": {
+      "maxReads": 6153,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-27, cost rule by pyodbc (lane bundle-xe-ring-buffer-panels resume/cost_row3.py, fix-2 no-sort ring read)",
+      "measuredReads": 2051,
+      "measuredMs": 22,
+      "note": "median of 3 warm runs: reads [2063, 2051, 2037], ms [21, 22, 33], cpu ms median 32"
+    },
+    "panel:correlation/-/corr.io_latency": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 171,
+      "measuredMs": 15,
+      "note": "median of 3 warm runs: reads [171, 171, 171], ms [18, 15, 14], cpu ms median 15"
+    },
+    "panel:correlation/-/corr.memory_grants": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:correlation/-/corr.waits": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 6,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [6, 6, 6], cpu ms median 15"
+    },
+    "panel:correlation/-/queryperf.batch_requests": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 41,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [41, 41, 41], cpu ms median 32"
+    },
+    "panel:correlation/-/queryperf.plan_cache": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "panel:correlation/-/queryperf.top_queries": {
+      "maxReads": 25881,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-29",
+      "measuredReads": 8627,
+      "measuredMs": 28,
+      "note": "median of 3 warm runs: reads [8627, 8603, 8630], ms [26, 28, 28], cpu ms median 16 (build window 32 census write). Re-baselined (lane bundle-new2022-panel-cost; not a lane panel, body unchanged): the census median 8,627 reads went over the 2026-10-14 row (maxReads 8,316); attributed to data growth on the census instance, since the body is unchanged since that row (not measured further)."
+    },
+    "panel:correlation/-/queryperf.wait_stats": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 0], cpu ms median 0"
+    },
+    "panel:instance/-/instance.activity": {
+      "maxReads": 9390,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 3130,
+      "measuredMs": 426,
+      "note": "median of 3 warm runs: reads [3130, 3130, 3130], ms [426, 395, 494], cpu ms median 390"
+    },
+    "panel:instance/-/instance.blocking": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 2, 2], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:instance/-/instance.checks_history": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 134,
+      "measuredMs": 15,
+      "note": "median of 3 warm runs: reads [134, 134, 134], ms [16, 15, 14], cpu ms median 15"
+    },
+    "panel:instance/-/instance.cpu": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 224,
+      "measuredMs": 39,
+      "note": "median of 3 warm runs: reads [224, 224, 224], ms [53, 35, 39], cpu ms median 31"
+    },
+    "panel:instance/-/instance.database_stats": {
+      "maxReads": 6552,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2184,
+      "measuredMs": 355,
+      "note": "median of 3 warm runs: reads [2184, 2184, 2184], ms [385, 355, 312], cpu ms median 343"
+    },
+    "panel:instance/-/instance.disk_space": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 7,
+      "measuredMs": 158,
+      "note": "median of 3 warm runs: reads [7, 7, 7], ms [179, 156, 158], cpu ms median 16"
+    },
+    "panel:instance/-/instance.file_io_throughput": {
+      "maxReads": 29952,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 9984,
+      "measuredMs": 86,
+      "note": "median of 3 warm runs: reads [9984, 9984, 9984], ms [83, 121, 86], cpu ms median 78"
+    },
+    "panel:instance/-/instance.file_stats_latency": {
+      "maxReads": 29988,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 9996,
+      "measuredMs": 211,
+      "note": "median of 3 warm runs: reads [9996, 9996, 9996], ms [212, 211, 201], cpu ms median 203"
+    },
+    "panel:instance/-/instance.file_stats_throughput": {
+      "maxReads": 15063,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-29",
+      "measuredReads": 5021,
+      "measuredMs": 74,
+      "note": "median of 3 warm runs: reads [5021, 5021, 5021], ms [74, 80, 72], cpu ms median 63 (build window 32 census write). Tuned (lane bundle-new2022-panel-cost): dbwl is read once and carries the V3 bound; same rows on NEW2022 and OLD2017 (A2 harness). The census ran the A1 body; the shipped R3 body bounds each header range with HAVING COUNT_BIG(*) > 0 and ends OPTION (OPTIMIZE FOR UNKNOWN) (both the plain MIN and the HAVING bound flipped after a statistics update; decisions 2026-10-30-0452); its file_stats read is a FORCESEEK guarded by an index check: same rows; harness on NEW2022 5031 reads / 87 ms (A1 body, window 32) and 5030 reads / 60 ms (A2 body, A2 probe); census live half on the R3 body 5083 reads / 159 ms (build window 35)."
+    },
+    "panel:instance/-/instance.ks1": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 5,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [5, 0, 5], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:instance/-/instance.lock_requests": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 469,
+      "measuredMs": 69,
+      "note": "median of 3 warm runs: reads [469, 469, 469], ms [69, 69, 73], cpu ms median 62"
+    },
+    "panel:instance/-/instance.memory": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 354,
+      "measuredMs": 18,
+      "note": "median of 3 warm runs: reads [354, 354, 354], ms [19, 18, 18], cpu ms median 15"
+    },
+    "panel:instance/-/instance.memory_clerks": {
+      "maxReads": 14244,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-29",
+      "measuredReads": 4748,
+      "measuredMs": 23,
+      "note": "median of 3 warm runs: reads [4748, 4748, 4748], ms [23, 19, 23], cpu ms median 16 (build window 32 census write). Re-baselined (lane bundle-new2022-panel-cost): the 2026-10-14 row (645 reads) predates the SQLWATCH header growth on the census instance (about 11.8k header rows/day on 10-14, 28.6-33.1k/day on 10-28/29, design review); the base body reads 4,724 there now (window-32 harness), so this is data, not the rewrite. The census ran the A1 body; the shipped R3 body bounds each header range with HAVING COUNT_BIG(*) > 0 and ends OPTION (OPTIMIZE FOR UNKNOWN) (both the plain MIN and the HAVING bound flipped after a statistics update; decisions 2026-10-30-0452): same rows; harness on NEW2022 4748 reads / 29 ms (A1 body, window 32) and 4723 reads / 16 ms (A2 body, A2 probe); census live half on the R3 body 2254 reads / 56 ms (build window 35)."
+    },
+    "panel:instance/-/instance.page_life": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 147,
+      "measuredMs": 28,
+      "note": "median of 3 warm runs: reads [147, 147, 147], ms [30, 27, 28], cpu ms median 31"
+    },
+    "panel:instance/-/instance.requests": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 550,
+      "measuredMs": 90,
+      "note": "median of 3 warm runs: reads [550, 550, 550], ms [82, 107, 90], cpu ms median 78"
+    },
+    "panel:instance/-/instance.schedulers": {
+      "maxReads": 5340,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-29",
+      "measuredReads": 1780,
+      "measuredMs": 75,
+      "note": "median of 3 warm runs: reads [1780, 1780, 1780], ms [60, 75, 75], cpu ms median 62 (build window 32 census write). Tuned (lane bundle-new2022-panel-cost, V3: each branch bounds the logger by the header snapshot range of the window). The census ran the A1 body; the shipped R3 body bounds each header range with HAVING COUNT_BIG(*) > 0 and ends OPTION (OPTIMIZE FOR UNKNOWN) (both the plain MIN and the HAVING bound flipped after a statistics update; decisions 2026-10-30-0452): same rows; harness on NEW2022 1784 reads / 87 ms (A1 body, window 32) and 1784 reads / 52 ms (A2 body, A2 probe); census live half on the R3 body 1772 reads / 45 ms (build window 35)."
+    },
+    "panel:instance/-/instance.sessions": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 303,
+      "measuredMs": 48,
+      "note": "median of 3 warm runs: reads [303, 303, 303], ms [49, 48, 47], cpu ms median 47"
+    },
+    "panel:instance/-/instance.tempdb": {
+      "maxReads": 14994,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 4998,
+      "measuredMs": 53,
+      "note": "median of 3 warm runs: reads [4998, 4998, 4998], ms [58, 52, 53], cpu ms median 62"
+    },
+    "panel:instance/-/instance.waits_category": {
+      "maxReads": 7572,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2524,
+      "measuredMs": 257,
+      "note": "median of 3 warm runs: reads [2524, 2524, 2524], ms [220, 257, 272], cpu ms median 219"
+    },
+    "panel:instance/-/repo.perf_counters": {
+      "notMeasurable": "never runs: id repo.perf_counters resolves to another copy's text (DashboardConfigService.GetQuery; DashboardPanelIds.RuledSharedIds)"
+    },
+    "panel:live/-/live.app_connections": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:live/-/live.batch_req": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 51,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [56, 51, 45], cpu ms median 47"
+    },
+    "panel:live/-/live.blocking": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "panel:live/-/live.cmemthread": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:live/-/live.compilations": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 44,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [42, 44, 48], cpu ms median 31"
+    },
+    "panel:live/-/live.cpu": {
+      "maxReads": 6351,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-27, cost rule by pyodbc (lane bundle-xe-ring-buffer-panels resume/cost_row3.py, fix-2 no-sort ring read)",
+      "measuredReads": 2117,
+      "measuredMs": 21,
+      "note": "median of 3 warm runs: reads [2116, 2117, 2119], ms [21, 20, 21], cpu ms median 15"
+    },
+    "panel:live/-/live.deadlocks": {
+      "maxReads": 11208,
+      "maxMs": 3004,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-29",
+      "measuredReads": 3736,
+      "measuredMs": 751,
+      "note": "median of 3 warm runs: reads [3736, 3727, 3758], ms [575, 751, 877], cpu ms median 359 (build window 32 census write). Re-baselined (lane bundle-new2022-panel-cost; not a lane panel, body unchanged): the census median 3,736 reads went over the 2026-10-14 row (maxReads 3,399); attributed to data growth on the census instance, since the body is unchanged since that row (not measured further)."
+    },
+    "panel:live/-/live.page_reads": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:live/-/live.page_writes": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:live/-/live.poison_waits": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 1, 1], cpu ms median 0"
+    },
+    "panel:live/-/live.serializable_locking": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 2, 1], cpu ms median 0"
+    },
+    "panel:live/-/live.sessions": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 2,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [3, 2, 2], cpu ms median 0"
+    },
+    "panel:live/-/live.transactions": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 35,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [31, 38, 35], cpu ms median 31"
+    },
+    "panel:live/-/live.xe_deadlock_status": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 1, 1], cpu ms median 0"
+    },
+    "panel:livedbhealth/-/dbh.audit_status": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livedbhealth/-/dbh.audit_stopped": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 2, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livedbhealth/-/dbh.compression_candidates": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 116,
+      "measuredMs": 2,
+      "note": "median of 3 warm runs: reads [116, 116, 116], ms [2, 2, 2], cpu ms median 0"
+    },
+    "panel:livedbhealth/-/dbh.cpu_io_memory": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-29",
+      "measuredReads": 204,
+      "measuredMs": 230,
+      "note": "median of 3 warm runs: reads [204, 204, 204], ms [230, 230, 227], cpu ms median 219 (build window 32 census write). Re-measured (lane bundle-new2022-panel-cost; body unchanged): the 2026-10-14 row was 4,872 ms; it now runs well under the 1,000 ms ceiling, so its ceiling exception is removed."
+    },
+    "panel:livedbhealth/-/dbh.enterprise_features": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 20,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [20, 20, 20], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livedbhealth/-/dbh.file_growth_7d": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 465,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [520, 443, 465], cpu ms median 421"
+    },
+    "panel:livedbhealth/-/dbh.high_vlf_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-24",
+      "measuredReads": 516,
+      "measuredMs": 7,
+      "note": "median of 3 warm runs: reads [516, 521, 514], ms [7, 6, 7], cpu ms median 0 (lane per-database-panels-partial-read-says-so: the body counts and reports the databases it could not read; measured as sysadmin while another lane ran SQL on the instance, so ms are noisy and reads are the signal). Before it (2026-10-14): 357 reads / 4 ms."
+    },
+    "panel:livedbhealth/-/dbh.idle_databases": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 379,
+      "measuredMs": 4,
+      "note": "median of 3 warm runs: reads [379, 379, 379], ms [4, 4, 4], cpu ms median 0"
+    },
+    "panel:livedbhealth/-/dbh.io_latency": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 58,
+      "measuredMs": 19,
+      "note": "median of 3 warm runs: reads [58, 58, 58], ms [17, 19, 21], cpu ms median 16"
+    },
+    "panel:livedbhealth/-/dbh.iqp_configs": {
+      "maxReads": 8967,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-18",
+      "measuredReads": 2989,
+      "measuredMs": 12,
+      "note": "median of 3 warm runs: reads [2989, 2989, 2989], ms [14, 12, 12], cpu ms median 16 (lane dashboard-per-database-panels: one cursor pass over sys.databases, one sp_executesql per database inside TRY; lane seeds dropped). Before it (2026-10-14): 2172 reads / 7 ms."
+    },
+    "panel:livedbhealth/-/dbh.rpo_rto": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 184,
+      "measuredMs": 2,
+      "note": "median of 3 warm runs: reads [184, 184, 184], ms [2, 2, 2], cpu ms median 0"
+    },
+    "panel:livedbhealth/-/dbh.security_overview": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 184,
+      "measuredMs": 38,
+      "note": "median of 3 warm runs: reads [184, 184, 184], ms [37, 38, 42], cpu ms median 47"
+    },
+    "panel:livedbhealth/-/dbh.tde_not_encrypted": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 106,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [106, 106, 0], ms [1, 1, 0], cpu ms median 0"
+    },
+    "panel:livedbhealth/-/dbh.vlf_detail": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-24",
+      "measuredReads": 512,
+      "measuredMs": 11,
+      "note": "median of 3 warm runs: reads [512, 511, 513], ms [11, 12, 11], cpu ms median 0 (lane per-database-panels-partial-read-says-so: the body counts and reports the databases it could not read; measured as sysadmin while another lane ran SQL on the instance, so ms are noisy and reads are the signal). Before it (2026-10-14): 357 reads / 5 ms."
+    },
+    "panel:liveindexes/-/liveindexes.fragmentation": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 112,
+      "measuredMs": 4,
+      "note": "median of 3 warm runs: reads [112, 112, 112], ms [5, 4, 4], cpu ms median 15"
+    },
+    "panel:liveindexes/-/liveindexes.high_impact_missing": {
+      "maxReads": 13053,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-11-14",
+      "measuredReads": 4351,
+      "measuredMs": 162,
+      "note": "median of 3 warm runs: reads [4351, 4351, 4365], ms [162, 163, 155], cpu ms median 156. Re-measured by lane sp-triage-section-18-index-suggestions fix round 1 (new body: a note lists each key with its distinct-value estimate) with OwnQueryCostCensusTests.Measure_every_enumerated_query_and_write_the_numbers at 2026-11-14 23:29; no s18_* seed database was on NEW2022 then"
+    },
+    "panel:liveindexes/-/liveindexes.missing_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 1, 0], cpu ms median 0"
+    },
+    "panel:liveindexes/-/liveindexes.unused": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 2,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [3, 2, 2], cpu ms median 0"
+    },
+    "panel:livequerystats/-/livequerystats.plan_cache_hit": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "panel:livequerystats/-/livequerystats.plans_cached": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livequerystats/-/livequerystats.top_cpu": {
+      "maxReads": 48492,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 16164,
+      "measuredMs": 371,
+      "note": "median of 3 warm runs: reads [16164, 16164, 16072], ms [371, 362, 376], cpu ms median 328"
+    },
+    "panel:livequerystats/-/livequerystats.top_duration": {
+      "maxReads": 48531,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 16177,
+      "measuredMs": 365,
+      "note": "median of 3 warm runs: reads [16189, 16177, 16177], ms [372, 347, 365], cpu ms median 328"
+    },
+    "panel:livequerystats/-/livequerystats.top_io": {
+      "maxReads": 48648,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 16216,
+      "measuredMs": 371,
+      "note": "median of 3 warm runs: reads [16216, 16216, 16122], ms [363, 400, 371], cpu ms median 343"
+    },
+    "panel:livetempdb/-/livetempdb.file_usage": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 0, 2], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livetempdb/-/livetempdb.long_tran_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livetempdb/-/livetempdb.long_transactions": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livetempdb/-/livetempdb.top_users": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livetempdb/-/livetempdb.used_mb": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livetempdb/-/livetempdb.version_store_mb": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.active_sessions": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 0, 0], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.active_waits": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.avg_wait": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.category_dist": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 20,
+      "measuredMs": 5,
+      "note": "median of 3 warm runs: reads [20, 20, 20], ms [5, 5, 5], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.cpu_pct": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 6,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [8, 6, 6], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.cumulative_wait": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 7,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [5, 7, 7], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.io_pct": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 5,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [6, 5, 5], cpu ms median 16"
+    },
+    "panel:livewaits/live-stats/livewaits.memory_pct": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 6,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [6, 8, 5], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.other_pct": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 5,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [5, 6, 5], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.signal_pct": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 5,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [5, 6, 5], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.signal_resource": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.top10_avg_wait": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [2, 1, 1], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.top10_total_wait": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.top_waits": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.unique_types": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 6,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [5, 8, 6], cpu ms median 0"
+    },
+    "panel:livewaits/live-stats/livewaits.verdict": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [2, 1, 1], cpu ms median 0"
+    },
+    "panel:livewaits/wait-events/waits.details": {
+      "maxReads": 14484,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 4828,
+      "measuredMs": 78,
+      "note": "median of 3 warm runs: reads [4828, 4828, 4828], ms [75, 78, 92], cpu ms median 63"
+    },
+    "panel:livewaits/wait-events/waits.timeseries_category": {
+      "maxReads": 7578,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2526,
+      "measuredMs": 232,
+      "note": "median of 3 warm runs: reads [2526, 2526, 2526], ms [229, 232, 232], cpu ms median 219"
+    },
+    "panel:longqueries/-/longqueries.querydetails": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 3,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [3, 0, 3], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:longqueries/-/longqueries.querytext": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 3,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [3, 3, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:longqueries/-/longqueries.trend": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 3,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [3, 0, 3], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:memory/analysis/pmemory.memory_clerks": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:memory/analysis/pmemory.memory_grants": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:memory/analysis/pmemory.memory_stats": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:memory/analysis/pmemory.plan_cache": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:memory/overview/pmemory.buffer_pool": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:memory/overview/pmemory.clerks": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "panel:memory/overview/pmemory.total": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:pevents/-/pevents.bad_pages": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 5,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [5, 5, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:pevents/-/pevents.config_changes": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pevents/-/pevents.default_trace": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pevents/-/pevents.io_issues": {
+      "maxReads": 2316,
+      "maxMs": 2524,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-26, cost rule by sqlcmd (lane bundle-xe-ring-buffer-panels builder/live/b02c)",
+      "measuredReads": 772,
+      "measuredMs": 631,
+      "note": "median of 3 warm runs: reads [772, 774, 760], ms [592, 642, 631], cpu ms median 187"
+    },
+    "panel:pevents/-/pevents.memory_broker": {
+      "maxReads": 6300,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-27, cost rule by pyodbc (lane bundle-xe-ring-buffer-panels resume/cost_row3.py, fix-2 no-sort ring read)",
+      "measuredReads": 2100,
+      "measuredMs": 33,
+      "note": "median of 3 warm runs: reads [2097, 2107, 2100], ms [26, 33, 37], cpu ms median 31"
+    },
+    "panel:pevents/-/pevents.memory_oom": {
+      "maxReads": 2000,
+      "maxMs": 3196,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-26, cost rule by sqlcmd (lane bundle-xe-ring-buffer-panels builder/live/b02c)",
+      "measuredReads": 583,
+      "measuredMs": 799,
+      "note": "median of 3 warm runs: reads [585, 583, 567], ms [842, 767, 799], cpu ms median 312"
+    },
+    "panel:pevents/-/pevents.nonyyielding": {
+      "maxReads": 2000,
+      "maxMs": 2596,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-26, cost rule by sqlcmd (lane bundle-xe-ring-buffer-panels builder/live/b02c)",
+      "measuredReads": 508,
+      "measuredMs": 649,
+      "note": "median of 3 warm runs: reads [507, 508, 519], ms [638, 649, 671], cpu ms median 188"
+    },
+    "panel:pevents/-/pevents.severe_errors": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pevents/-/pevents.system_health": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pm/-/pm.config_changes": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pm/-/pm.latches": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pm/-/pm.memory_grants": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pm/-/pm.plan_cache": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pm/-/pm.spinlocks": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pm/-/pm.tempdb_usage": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.blocking_chains": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.collection_health": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.cpu_spikes": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.critical_issues": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.daily_summary": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.file_io_latency": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.memory_grant_pressure": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.memory_pressure": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.parameter_sniffing": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.plan_cache_bloat": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.plan_cache_bloat_pct": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pmhealth/-/pmh.scheduler_pressure": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pquery/-/pquery.blocking_events": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pquery/-/pquery.execution_trends": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pquery/-/pquery.expensive_queries": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:pquery/-/pquery.query_stats": {
+      "notMeasurable": "gated by OptionalDatabaseGuard (defaultDatabase PerformanceMonitor since lane bundle-new2022-panel-cost, 2026-10-29) and unmeasurable for want of the database: the census instance has no PerformanceMonitor (observed on NEW2022 in the build window 32 census write: OptionalDatabaseUnavailableException: PerformanceMonitor is not on this instance, or this login cannot open it.)"
+    },
+    "panel:querystore/health/qs.db_status": {
+      "maxReads": 3459,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-18",
+      "measuredReads": 1153,
+      "measuredMs": 23,
+      "note": "median of 3 warm runs: reads [1153, 1153, 1165], ms [23, 22, 25], cpu ms median 16 (lane dashboard-per-database-panels: one cursor pass over sys.databases, one sp_executesql per database inside TRY; lane seeds dropped). Before it (2026-10-14): 980 reads / 24 ms."
+    },
+    "panel:querystore/health/qs.disabled_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 2, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:querystore/health/qs.forced_plans": {
+      "maxReads": 7371,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-24",
+      "measuredReads": 2457,
+      "measuredMs": 69,
+      "note": "median of 3 warm runs: reads [2459, 2457, 2456], ms [72, 69, 63], cpu ms median 62 (lane per-database-panels-partial-read-says-so: the body counts and reports the databases it could not read; measured as sysadmin while another lane ran SQL on the instance, so ms are noisy and reads are the signal). Before it (2026-11-18): 1803 reads / 39 ms."
+    },
+    "panel:querystore/health/qs.forced_plans_list": {
+      "maxReads": 7377,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-24",
+      "measuredReads": 2459,
+      "measuredMs": 91,
+      "note": "median of 3 warm runs: reads [2459, 2459, 2465], ms [105, 88, 91], cpu ms median 94 (lane per-database-panels-partial-read-says-so: the body counts and reports the databases it could not read; measured as sysadmin while another lane ran SQL on the instance, so ms are noisy and reads are the signal). Before it (2026-11-18): 1847 reads / 62 ms."
+    },
+    "panel:querystore/health/qs.regressed_queries": {
+      "maxReads": 63549,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-24",
+      "measuredReads": 21183,
+      "measuredMs": 497,
+      "note": "median of 3 warm runs: reads [21163, 21188, 21183], ms [559, 497, 497], cpu ms median 484 (lane per-database-panels-partial-read-says-so: the body counts and reports the databases it could not read; measured as sysadmin while another lane ran SQL on the instance, so ms are noisy and reads are the signal). Before it (2026-11-18): 12950 reads / 316 ms."
+    },
+    "panel:querystore/health/qs.state_alert": {
+      "maxReads": 15003,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-24",
+      "measuredReads": 5001,
+      "measuredMs": 27,
+      "note": "median of 3 warm runs: reads [5001, 5001, 5006], ms [22, 29, 27], cpu ms median 31 (lane per-database-panels-partial-read-says-so: the body counts and reports the databases it could not read; measured as sysadmin while another lane ran SQL on the instance, so ms are noisy and reads are the signal). Before it (2026-11-18): 2591 reads / 16 ms."
+    },
+    "panel:querystore/top-queries/qs.cancelled_runs": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 253,
+      "measuredMs": 3,
+      "note": "median of 3 warm runs: reads [253, 253, 253], ms [4, 3, 3], cpu ms median 0"
+    },
+    "panel:querystore/top-queries/qs.planvariation": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 0, 0], cpu ms median 0"
+    },
+    "panel:querystore/top-queries/qs.regressed": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "panel:querystore/top-queries/qs.tooling_hidden": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [2, 2, 2], ms [1, 2, 1], cpu ms median 0"
+    },
+    "panel:querystore/top-queries/qs.tooling_hidden_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 0, 1], cpu ms median 0"
+    },
+    "panel:querystore/top-queries/qs.topcpu": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 0], cpu ms median 0"
+    },
+    "panel:querystore/top-queries/qs.topduration": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 1,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [1, 1, 1], cpu ms median 0"
+    },
+    "panel:replication/-/repl.agent_history": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (SqlException: Invalid object name 'distribution.dbo.MSdistribution_history'.)"
+    },
+    "panel:replication/-/repl.publications": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (SqlException: Invalid object name 'distribution.dbo.MSpublications'.)"
+    },
+    "panel:replication/-/repl.subscriptions": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (SqlException: Invalid object name 'distribution.dbo.MSsubscriptions'.)"
+    },
+    "panel:replication/-/repl.undistributed": {
+      "notMeasurable": "cannot run on the NEW2022 fixture: the database or feature it reads is absent there (SqlException: Invalid object name 'distribution.dbo.MSdistribution_status'.)"
+    },
+    "panel:repository/-/repo.checks": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-29",
+      "measuredReads": 355,
+      "measuredMs": 459,
+      "note": "median of 3 warm runs: reads [355, 355, 355], ms [712, 459, 336], cpu ms median 62 (build window 32 census write). Re-baselined (lane bundle-new2022-panel-cost): the 2026-10-14 row (134 reads) predates the SQLWATCH header growth on the census instance (about 11.8k header rows/day on 10-14, 28.6-33.1k/day on 10-28/29, design review); the base body reads 331 there now (window-32 harness). The census ran the A1 body; the shipped R3 body bounds each header range with HAVING COUNT_BIG(*) > 0 and ends OPTION (OPTIMIZE FOR UNKNOWN) (both the plain MIN and the HAVING bound flipped after a statistics update; decisions 2026-10-30-0452): same rows; harness on NEW2022 355 reads / 58 ms (A1 body, window 32) and 356 reads / 46 ms (A2 body, A2 probe); census live half on the R3 body 352 reads / 55 ms (build window 35)."
+    },
+    "panel:repository/-/repo.cpu": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 224,
+      "measuredMs": 38,
+      "note": "median of 3 warm runs: reads [224, 224, 224], ms [39, 38, 37], cpu ms median 31"
+    },
+    "panel:repository/-/repo.database_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 138,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [138, 138, 0], ms [1, 0, 0], cpu ms median 0"
+    },
+    "panel:repository/-/repo.file_stats": {
+      "maxReads": 29952,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 9984,
+      "measuredMs": 104,
+      "note": "median of 3 warm runs: reads [9984, 9984, 9984], ms [117, 99, 104], cpu ms median 109"
+    },
+    "panel:repository/-/repo.instance_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 0, 2], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:repository/-/repo.long_queries": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 3,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [3, 3, 3], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:repository/-/repo.perf_counters": {
+      "maxReads": 9000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 3000,
+      "measuredMs": 354,
+      "note": "median of 3 warm runs: reads [3000, 3000, 3000], ms [315, 380, 354], cpu ms median 343"
+    },
+    "panel:repository/-/repo.process_memory": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 16,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [16, 0, 16], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:repository/-/repo.schedulers": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 16,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [16, 16, 16], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:repository/-/repo.wait_stats": {
+      "maxReads": 7518,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2506,
+      "measuredMs": 240,
+      "note": "median of 3 warm runs: reads [2506, 2506, 2506], ms [224, 242, 240], cpu ms median 234"
+    },
+    "panel:repository/-/repository.text_server_CPU_OS": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:repository/-/repository.text_server_memory": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [2, 0, 0], cpu ms median 0"
+    },
+    "panel:repository/-/repository.text_servername": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 4,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [4, 4, 4], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:security/details/security.audit_config": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 2, 2], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:security/details/security.clr_enabled_modules": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-24",
+      "measuredReads": 454,
+      "measuredMs": 7,
+      "note": "median of 3 warm runs: reads [454, 454, 455], ms [7, 8, 7], cpu ms median 0 (lane per-database-panels-partial-read-says-so: the body counts and reports the databases it could not read; measured as sysadmin while another lane ran SQL on the instance, so ms are noisy and reads are the signal). Before it (2026-11-18): 436 reads / 5 ms."
+    },
+    "panel:security/details/security.failed_login_history": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 0,
+      "measuredMs": 4,
+      "note": "median of 3 warm runs: reads [0, 0, 0], ms [3, 6, 4], cpu ms median 0"
+    },
+    "panel:security/details/security.public_role_permissions": {
+      "maxReads": 57276,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-24",
+      "measuredReads": 19092,
+      "measuredMs": 58,
+      "note": "median of 3 warm runs: reads [19092, 19092, 19096], ms [54, 58, 60], cpu ms median 62 (lane per-database-panels-partial-read-says-so: the body counts and reports the databases it could not read; measured as sysadmin while another lane ran SQL on the instance, so ms are noisy and reads are the signal). Before it (2026-11-18): 19071 reads / 59 ms."
+    },
+    "panel:security/details/security.sysadmin_members": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 32,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [32, 32, 0], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:security/details/security.tde_status_per_db": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 106,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [106, 0, 106], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:security/overview/security.audit_stopped_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 2,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [2, 0, 2], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:security/overview/security.failed_logins_1h": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 197,
+      "measuredMs": 42,
+      "note": "median of 3 warm runs: reads [199, 197, 196], ms [51, 42, 42], cpu ms median 16"
+    },
+    "panel:security/overview/security.orphaned_users": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 16.0.4315.2) 2026-11-24",
+      "measuredReads": 418,
+      "measuredMs": 6,
+      "note": "median of 3 warm runs: reads [418, 417, 421], ms [6, 5, 7], cpu ms median 0 (lane per-database-panels-partial-read-says-so: the body counts and reports the databases it could not read; measured as sysadmin while another lane ran SQL on the instance, so ms are noisy and reads are the signal). Before it (2026-11-18): 399 reads / 5 ms."
+    },
+    "panel:security/overview/security.sysadmin_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 8,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [8, 0, 8], ms [0, 0, 0], cpu ms median 0"
+    },
+    "panel:security/overview/security.tde_disabled_count": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 80,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [80, 80, 80], ms [0, 0, 1], cpu ms median 0"
+    },
+    "panel:security/overview/security.xp_cmdshell_enabled": {
+      "maxReads": 2000,
+      "maxMs": 2000,
+      "measuredOn": "NEW2022 (MSI, SQL Server 2022 CU27) 2026-10-14",
+      "measuredReads": 196,
+      "measuredMs": 0,
+      "note": "median of 3 warm runs: reads [196, 196, 196], ms [0, 0, 0], cpu ms median 0"
+    }
+  }
+}

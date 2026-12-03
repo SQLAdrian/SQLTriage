@@ -1,0 +1,260 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@*
+    "What hurts now" (lane live-pain-now, stage B, 2026-09-27): the ranked list of what is hurting the
+    selected server right now, above the Live Monitor dashboard (LiveDashboard.razor for /live and
+    Pages/Dashboard.razor for /dashboard/live). The judgement is PainNowAnalyzer's; this component only
+    renders it. It refreshes on the shared AutoRefreshService tick through PeriodicRefreshGate (skips a tick
+    while a sample is in flight or the circuit is disconnected), marshals onto the renderer with InvokeAsync,
+    and catches everything at its own boundary (INV-P3): a failure shows a line with a log reference, never
+    the MainLayout ErrorBoundary. Render states pinned by PainNowPanelRenderTests; the tick by
+    PeriodicRefreshGateSiteTests. Gated with the other live-monitoring pages (buildprofile.targets).
+*@
+@using System.Threading
+@using Microsoft.Extensions.Logging
+@inject PainNowService PainNow
+@inject AutoRefreshService AutoRefresh
+@inject GlobalInstanceSelector InstanceSelector
+@inject CircuitConnectionState CircuitState
+@inject ILogger<PainNowPanel> Logger
+@inject AppUserState UserState
+@implements IDisposable
+
+<section class="painnow" aria-label="What hurts now" data-painnow-state="@StateName">
+    <div class="painnow-head">
+        <h3 class="painnow-title"><i class="fa-solid fa-heart-pulse" aria-hidden="true"></i> What hurts now</h3>
+        <span class="painnow-sub">@Subtitle</span>
+    </div>
+
+    @if (_failure != null)
+    {
+        <div class="painnow-state painnow-state-error">@_failure</div>
+    }
+    else if (_result == null)
+    {
+        <div class="painnow-state">Sampling this server...</div>
+    }
+    else if (_result.CannotSee != null)
+    {
+        <div class="painnow-state painnow-state-error">Cannot see this server's live state: @_result.CannotSee</div>
+    }
+    else
+    {
+        @if (_result.Items.Count == 0)
+        {
+            <div class="painnow-state painnow-state-ok">@EmptyText</div>
+        }
+        else
+        {
+            <ul class="painnow-list">
+                @foreach (var item in _result.Items)
+                {
+                    <li class="painnow-row painnow-sev-@SeverityClass(item.Severity)">
+                        <span class="painnow-stripe" aria-hidden="true"></span>
+                        <i class="fa-solid @Icon(item.Signal) painnow-icon" aria-hidden="true"></i>
+                        <span class="painnow-sevlabel">@item.Severity</span>
+                        <span class="painnow-text">
+                            <span class="painnow-item-title">@item.Title</span>
+                            @if (!string.IsNullOrEmpty(item.Detail))
+                            {
+                                <span class="painnow-detail">@item.Detail</span>
+                            }
+                        </span>
+                        <span class="painnow-value">@item.Value</span>
+                        <span class="painnow-where">@item.Where</span>
+                        <span class="painnow-window">@WindowLabel(item)</span>
+                        @if (!string.IsNullOrEmpty(item.DrillHref))
+                        {
+                            <a class="painnow-drill" href="@item.DrillHref">Open</a>
+                        }
+                        else
+                        {
+                            <span class="painnow-drill"></span>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+
+        @if (_result.WarmingUp.Count > 0)
+        {
+            <div class="painnow-note">Warming up: @Names(_result.WarmingUp) need a second sample, at the next refresh.</div>
+        }
+        @foreach (var notice in _result.Notices)
+        {
+            <div class="painnow-note">@notice</div>
+        }
+        @if (_result.NotVisible.Count > 0)
+        {
+            <div class="painnow-footnote">
+                <span class="painnow-footnote-lead">Not visible to this login:</span>
+                <ul class="painnow-gaps">
+                    @foreach (var gap in _result.NotVisible)
+                    {
+                        <li class="painnow-gap">@PainNowAnalyzer.SignalName(gap.Signal): @Shorten(gap.Reason)</li>
+                    }
+                </ul>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    private PainNowResult? _result;
+    private string? _failure;
+    private bool _disposed;
+    private SQLTriage.Data.PeriodicRefreshGate? _refreshGateInstance;
+    private SQLTriage.Data.PeriodicRefreshGate RefreshGate => _refreshGateInstance ??= new SQLTriage.Data.PeriodicRefreshGate(CircuitState);
+
+    private string StateName =>
+        _failure != null ? "failed"
+        : _result == null ? "sampling"
+        : _result.CannotSee != null ? "cannot-see"
+        : _result.Items.Count > 0 ? "items"
+        : _result.Checked.Count == 0 ? "warming-up"
+        : "empty";
+
+    private string Subtitle
+    {
+        get
+        {
+            if (_result == null) return "";
+            // INV-F1/F3: "last N s" only when a delta signal was judged over that window; "rates from the next
+            // refresh" only when a delta signal is actually warming up (a login that cannot read them gets neither);
+            // "first sample" only for a real first sample, "fresh window" after a stale one (fix round 2 G3).
+            var on = PainNowAnalyzer.WindowPhrase(_result);
+            var note = PainNowAnalyzer.SelectionNote(InstanceSelector.SelectedInstance, _result.Server);
+            return note == null ? on : on + " " + note;
+        }
+    }
+
+    /// <summary>
+    /// Lists ONLY the signals that answered (R-H4). "Nothing is hurting right now" is said only when every
+    /// signal answered and none is still warming up.
+    /// </summary>
+    private string EmptyText
+    {
+        get
+        {
+            var r = _result!;
+            if (r.Checked.Count == 0) return "Warming up: nothing can be judged until the next refresh.";
+            var checkedList = Names(r.Checked);
+            return r.NotVisible.Count == 0 && r.WarmingUp.Count == 0
+                ? $"Nothing is hurting right now. Checked: {checkedList}."
+                : $"No problems in the signals this refresh could judge. Checked: {checkedList}.";
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        AutoRefresh.OnRefresh += OnAutoRefresh;
+        InstanceSelector.OnInstanceChanged += OnInstanceChanged;
+        using var inFlight = RefreshGate.EnterLoad();
+        await LoadAsync(CancellationToken.None);
+    }
+
+    /// <summary>The shared tick. async void, so it observes every exception itself.</summary>
+    private async void OnAutoRefresh()
+    {
+        // K5: the tick's own token, captured for the guard below (the source itself is disposed when the try ends).
+        CancellationToken tickToken = default;
+        try
+        {
+            if (_disposed) return;
+            if (RefreshGate.DecideTick() != SQLTriage.Data.RefreshTickDecision.Load) return;
+            using var inFlight = RefreshGate.EnterLoad();
+            using var cts = RefreshGate.CreateTimerLoadSource(TimeSpan.FromSeconds(30));
+            tickToken = cts.Token;
+            await InvokeAsync(async () =>
+            {
+                await LoadAsync(cts.Token);
+                if (!_disposed) StateHasChanged();
+            });
+        }
+        catch (Exception ex) when (CancellationClassifier.IsCancelled(ex, tickToken))
+        {
+            // K5: the gate cancelled this tick (disposal, a user reload, or its 30 s ceiling): keep what is on screen.
+            CancellationClassifier.LogCoincident(Logger, ex);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "What hurts now: a refresh tick failed");
+        }
+    }
+
+    /// <summary>
+    /// INV-F3: the dashboard's Instance selector moved, so sample the instance it now names at once rather than at
+    /// the next tick. The service keys its state by the server it resolves, so a new instance starts its own window.
+    /// Fix round 2 G2: it takes the tick's OWN path (OnAutoRefresh), so it asks the same gate first: no sample for a
+    /// disconnected circuit, and none that overlaps a tick already sampling (that tick's successor picks the new
+    /// instance up; meanwhile the subtitle names the mismatch, SelectionNote). Pinned by
+    /// PainNowPanelRenderTests.An_instance_change_asks_the_refresh_gate_first.
+    /// </summary>
+    private void OnInstanceChanged(string _) => OnAutoRefresh();
+
+    private async Task LoadAsync(CancellationToken ct)
+    {
+        try
+        {
+            // INV-F1 / ruling R-PN (lane bundle-dashboard-refresh-default): a window of up to two scheduled ticks of the
+            // shared refresh is a watched window, so a 5-minute refresh still yields judged rates. No timer of its own.
+            // Pinned by PainNowPanelRenderTests.At_a_300_s_refresh_a_320_s_window_is_judged.
+            _result = await PainNow.GetAsync(ct, PainNowAnalyzer.WindowBoundFor(AutoRefresh.IntervalSeconds));
+            _failure = null;
+        }
+        catch (Exception ex) when (CancellationClassifier.IsCancelled(ex, ct))
+        {
+            // Cancelled by the gate (disposed, or a timeout): keep what is on screen. K5: the one shared decision,
+            // so a cancel that surfaces as a SqlException is not shown as "Could not sample this server".
+            CancellationClassifier.LogCoincident(Logger, ex);
+        }
+        catch (Exception ex)
+        {
+            // INV-LE: SafeErrorText logs the failure once with the reference it hands back.
+            var detail = SafeErrorText.For(ex, UserState, Logger, out var reference);
+            _failure = $"Could not sample this server (log ref {reference}): {Shorten(detail)}";
+        }
+    }
+
+    private static string Names(IEnumerable<PainSignal> signals) =>
+        string.Join(", ", signals.Select(PainNowAnalyzer.SignalName));
+
+    private static string Shorten(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "no reason given";
+        var t = text.Trim();
+        return t.Length <= 160 ? t : t.Substring(0, 160) + "...";
+    }
+
+    private static string WindowLabel(PainItem item) =>
+        item.WindowSeconds is double w ? $"over {Math.Round(w):0} s" : "now";
+
+    private static string SeverityClass(PainSeverity s) => s switch
+    {
+        PainSeverity.Critical => "critical",
+        PainSeverity.Warning => "warning",
+        _ => "info",
+    };
+
+    private static string Icon(PainSignal s) => s switch
+    {
+        PainSignal.Blocking => "fa-link-slash",
+        PainSignal.Waits => "fa-hourglass-half",
+        PainSignal.Workers => "fa-microchip",
+        PainSignal.MemoryGrants => "fa-memory",
+        PainSignal.Storage => "fa-hard-drive",
+        PainSignal.Tempdb => "fa-database",
+        PainSignal.Log => "fa-scroll",
+        PainSignal.Jobs => "fa-calendar-xmark",
+        PainSignal.Availability => "fa-server",
+        PainSignal.JobHistoryLimiter => "fa-clock-rotate-left",
+        _ => "fa-circle-exclamation",
+    };
+
+    public void Dispose()
+    {
+        _disposed = true;
+        AutoRefresh.OnRefresh -= OnAutoRefresh;
+        InstanceSelector.OnInstanceChanged -= OnInstanceChanged;
+        _refreshGateInstance?.Dispose();
+    }
+}

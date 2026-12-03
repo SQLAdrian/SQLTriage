@@ -1,0 +1,1091 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@page "/scheduled-tasks"
+@using SQLTriage.Components.Shared
+<PageTitle>SQLTriage - Scheduled Tasks</PageTitle>
+@using SQLTriage.Data
+@using SQLTriage.Data.Models
+@using SQLTriage.Data.Services
+@using Microsoft.Data.SqlClient
+@using System.Data
+@inject ScheduledTaskDefinitionService Definitions
+@inject ScheduledTaskEngine Engine
+@inject ScheduledTaskHistoryService History
+@inject ServerConnectionManager ConnectionManager
+@inject AzureBlobExportService BlobExport
+@inject ToastService Toast
+@inject SQLTriage.Data.Services.INoPantsGate NoPants
+@inject SQLTriage.Data.Services.DdlJournal Journal
+@inject UserSettingsService UserSettings
+@inject AppUserState UserState
+@inject IJSRuntime JS
+@inject Microsoft.Extensions.Logging.ILogger<ScheduledTasks> Logger
+@implements IDisposable
+
+@code {
+    private List<MaintenanceJobStatus> _maintenanceJobs = new();
+    private List<ServerConnection> _servers = new();
+    private bool _loadingMaintenance;
+    private bool _showDeployDialog;
+    private string _deployServer = "";
+    private string _deployBackupPath = "";
+    private int _deployCleanupTime = 24;
+
+    private class MaintenanceJobStatus
+    {
+        public string ServerName { get; set; } = "";
+        public string JobName { get; set; } = "";
+        public bool IsInstalled { get; set; }
+        public bool IsRunning { get; set; }
+        public DateTime? LastRun { get; set; }
+        public string Status { get; set; } = "";
+    }
+
+    /// <summary>
+    /// The same gate as the markup, in code. The template's `return` means an unauthorized
+    /// circuit renders no controls, but these methods stop the engine that publishes the estate
+    /// and author unattended work — a gate that lives only in markup is one refactor from none.
+    /// </summary>
+    private bool MayManage => UserState.IsAuthorized("settings");
+
+    private async Task LoadMaintenance()
+    {
+        if (!MayManage) return;
+        _loadingMaintenance = true;
+        try
+        {
+            // Load servers (using current API)
+            _servers = ConnectionManager.GetConnections().Where(s => s.IsEnabled).ToList();
+
+            // Check Ola maintenance jobs on each server
+            _maintenanceJobs.Clear();
+            foreach (var server in _servers)
+            {
+                var jobs = await CheckOlaJobsAsync(server);
+                _maintenanceJobs.AddRange(jobs);
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.ShowError("Maintenance", ex, context: "Failed to load");
+        }
+        finally
+        {
+            _loadingMaintenance = false;
+        }
+    }
+
+    /// <summary>
+    /// The Ola job state of EVERY server a record covers. A record's ServerNames can hold a LIST, and a
+    /// connection string built from the whole list reaches no server at all, so each server is checked
+    /// on its own connection and each row names the one server it describes
+    /// (ServerListConnectionCensusTests). One server failing does not hide the others' rows.
+    /// </summary>
+    private async Task<List<MaintenanceJobStatus>> CheckOlaJobsAsync(ServerConnection server)
+    {
+        var jobs = new List<MaintenanceJobStatus>();
+
+        // Query SQL Agent jobs for Ola maintenance
+        var query = @"
+                SELECT j.name, j.enabled, h.run_date, h.run_time, h.run_status
+                FROM msdb.dbo.sysjobs j
+                LEFT JOIN msdb.dbo.sysjobhistory h ON j.job_id = h.job_id
+                    AND h.instance_id = (SELECT MAX(instance_id) FROM msdb.dbo.sysjobhistory WHERE job_id = j.job_id)
+                WHERE j.name LIKE 'DatabaseBackup%' OR j.name LIKE 'IndexOptimize%' OR j.name LIKE 'DatabaseIntegrityCheck%'
+                ORDER BY j.name";
+
+        foreach (var serverName in server.GetServerList())
+        {
+            var found = new List<MaintenanceJobStatus>();
+            try
+            {
+                // Execute raw query against ONE server using direct ADO.NET
+                DataTable results;
+                var connStr = server.GetConnectionString(serverName, "master");
+                using var conn = new SqlConnection(connStr);
+                await conn.OpenAsync();
+                await SqlSessionSafety.ApplyAsync(conn);
+                using var cmd = new SqlCommand(query, conn);
+                using var reader = await cmd.ExecuteReaderAsync();
+                results = new DataTable();
+                results.Load(reader);
+
+                foreach (DataRow row in results.Rows)
+                {
+                    var status = new MaintenanceJobStatus
+                    {
+                        ServerName = serverName,
+                        JobName = row["name"].ToString() ?? "",
+                        IsInstalled = true,
+                        IsRunning = false, // Would need to check running jobs
+                        Status = row["enabled"].ToString() == "1" ? "Enabled" : "Disabled"
+                    };
+
+                    // Parse last run
+                    if (row["run_date"] != DBNull.Value)
+                    {
+                        var runDate = row["run_date"].ToString();
+                        var runTime = row["run_time"].ToString();
+                        if (!string.IsNullOrEmpty(runDate) && !string.IsNullOrEmpty(runTime))
+                        {
+                            // Parse SQL Agent date/time format
+                            status.LastRun = ParseSqlAgentDateTime(runDate, runTime);
+                        }
+                    }
+
+                    found.Add(status);
+                }
+
+                // If no jobs found, add placeholders
+                if (!found.Any())
+                {
+                    found.Add(new MaintenanceJobStatus { ServerName = serverName, JobName = "DatabaseBackup - USER_DATABASES", IsInstalled = false, Status = "Not Installed" });
+                    found.Add(new MaintenanceJobStatus { ServerName = serverName, JobName = "IndexOptimize - USER_DATABASES", IsInstalled = false, Status = "Not Installed" });
+                    found.Add(new MaintenanceJobStatus { ServerName = serverName, JobName = "DatabaseIntegrityCheck - USER_DATABASES", IsInstalled = false, Status = "Not Installed" });
+                }
+            }
+            catch (Exception ex)
+            {
+                found.Add(new MaintenanceJobStatus { ServerName = serverName, JobName = "Error", Status = $"Check failed: {SafeErrorText.For(ex, UserState, Logger)}" });
+            }
+
+            jobs.AddRange(found);
+        }
+
+        return jobs;
+    }
+
+    private async Task DeployOlaMaintenanceAsync(ServerTarget target, string backupPath, int cleanupTime)
+    {
+        if (!NoPants.TryPass("Deploying the maintenance solution", out var npReason)) { Toast.ShowWarning(npReason); return; }
+        if (!MayManage) return;
+#if !SQLT_NO_PREMIUM   // OlaHeaderBinder is Compile-Removed from community (lane service-first-u8); the shared splitter is community code since 2026-10-10
+        // C4.5 (INV-8c, lane service-first-u8-stage2 ruling R5): the deploy is journalled before its first send, and its
+        // outcome once, in the finally. Guard: ScriptInstallSurfaceCensusTests.
+        string? journalStatement = null, journalError = null;
+        // "Batch n of N failed: " when a batch threw: the SqlException itself is rethrown and composed below, never wrapped
+        // in a second exception carrying SafeErrorText's text (queue item bestpractice-and-scheduledtasks-rewrap-composed-text;
+        // guard ComposedTextNotRewrappedTests).
+        string? failedBatch = null;
+        var journalSucceeded = false;
+        try
+        {
+            // Read the deployment script
+            var scriptPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "BPScripts", "01. MaintenanceSolution.sql");
+            if (!File.Exists(scriptPath))
+            {
+                Toast.ShowError("Maintenance", "Deployment script not found");
+                return;
+            }
+
+            var script = File.ReadAllText(scriptPath);
+
+            // INV-8a (lane service-first-u8): the two values are seeded as typed parameters and only the two
+            // header initialisers change to read them; the script is split on GO by the shared splitter.
+            // Guards: OlaHeaderBinderTests, OperatorValueSpliceCensusTests (IL), OperatorValueSpliceTripwireTests.
+            var built = OlaHeaderBinder.Build(script, backupPath, cleanupTime);
+            if (built.Refusal is { } why)
+            {
+                Toast.ShowError("Maintenance", $"Not deployed: {why}");
+                return;
+            }
+            var plan = built.Plan!;
+
+            // Execute on the ONE server the operator picked and confirmed, with the credentials of the
+            // record that server came from. This used to look a record up by a bare name, and
+            // GetConnectionString applies a record's credentials to whatever name it is handed
+            // (ServerListConnectionCensusTests).
+            var connStr = target.Record.GetConnectionString(target.Server, "master");
+            using var conn = new SqlConnection(connStr);
+            await conn.OpenAsync();
+
+            var manifest = SQLTriage.Data.Services.ScriptManifest.For("01. MaintenanceSolution.sql", plan.Batches, script, executionParameters: null,
+                SQLTriage.Data.Services.ScriptHashSource.For("BPScripts/01. MaintenanceSolution.sql", SQLTriage.Data.Services.ScriptHash.Of(script)));
+            journalStatement = manifest.Statement;
+            Journal.RecordAttempt(SQLTriage.Data.AuditLogService.DdlSurfaces.OlaDeploy, "deploy", target.Server, manifest.Statement, manifest.Details);
+
+            using (var setup = new SqlCommand(plan.SetupSql, conn))
+                await setup.ExecuteNonQueryAsync();
+            if (plan.SeedCommand is { } seed)
+            {
+                using (seed)
+                {
+                    seed.Connection = conn;
+                    await seed.ExecuteNonQueryAsync();
+                }
+            }
+
+            var n = 0;
+            foreach (var batch in plan.Batches)
+            {
+                n++;
+                using var cmd = new SqlCommand(batch, conn);
+                cmd.CommandTimeout = 600;
+                try
+                {
+                    await cmd.ExecuteNonQueryAsync();
+                }
+                catch (SqlException ex) when (ex.Number == 2714)
+                {
+                    // The object already exists: tolerated per batch, as DiagnosticScriptRunner does.
+                }
+                catch (SqlException)
+                {
+                    failedBatch = $"Batch {n} of {plan.Batches.Count} failed: ";
+                    throw;
+                }
+            }
+
+            journalSucceeded = true;
+            Toast.ShowSuccess("Maintenance", "Ola Hallengren solution deployed successfully");
+            await LoadMaintenance(); // Refresh
+        }
+        catch (Exception ex)
+        {
+            // INV-RA (lane bundle-operator-error-text M1/C7): composed ONCE; the audit row gets the user-independent text and the
+            // toast composes for its own circuit under the SAME reference, with no second log line. Guard: DoubleComposeCatchCensusTests.
+            journalError = failedBatch + SafeErrorText.ForResult(ex, Logger, out var reference);
+            Toast.ShowLoggedError("Maintenance", ex, reference, context: failedBatch is null ? "Deployment failed" : "Deployment failed: " + failedBatch.TrimEnd(' ', ':'));
+        }
+        finally
+        {
+            if (journalStatement is not null)
+                await Journal.RecordOutcomeAsync(SQLTriage.Data.AuditLogService.DdlSurfaces.OlaDeploy, "deploy", target.Server, journalStatement,
+                    journalSucceeded ? SQLTriage.Data.AuditLogService.DdlOutcomes.Succeeded : SQLTriage.Data.AuditLogService.DdlOutcomes.Failed, journalError);
+        }
+#else
+        Toast.ShowWarning("Deploying the maintenance solution is part of the full edition.");
+        await Task.CompletedTask;
+#endif
+    }
+
+    private DateTime? ParseSqlAgentDateTime(string dateStr, string timeStr)
+    {
+        try
+        {
+            var date = DateTime.ParseExact(dateStr, "yyyyMMdd", null);
+            var time = TimeSpan.FromSeconds(int.Parse(timeStr));
+            return date.Add(time);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void ShowDeployDialog()
+    {
+        _showDeployDialog = true;
+        StateHasChanged();
+    }
+
+    private void HideDeployDialog()
+    {
+        _showDeployDialog = false;
+        StateHasChanged();
+    }
+
+    private async Task DeployMaintenance()
+    {
+        if (!MayManage) return;
+        if (string.IsNullOrEmpty(_deployServer))
+        {
+            Toast.ShowError("Maintenance", "Please select a server");
+            return;
+        }
+
+        // The option value names a record AND one of its servers. The target is resolved once, named
+        // in a confirm step, and the script runs on that captured target (ServerListConnectionCensusTests).
+        var target = OlaTargetFor(_deployServer);
+        if (target == null)
+        {
+            Toast.ShowError("Maintenance", "That server is no longer in the list. Pick a server again.");
+            return;
+        }
+
+        // The type argument must be bool: over a real circuit InvokeAsync<object> hands back a
+        // JsonElement, which is never a bool, so OK read as Cancel (ScheduledTasksOlaDeployTests).
+        // The structural guard over every confirm site is JsConfirmReadAsBoolCensusTests.
+        var ok = await JS.InvokeAsync<bool>("confirm",
+            $"Deploy the Ola Hallengren maintenance solution to {target.Server}? It creates procedures and SQL Agent jobs on that server.");
+        if (!ok) return;
+
+        await DeployOlaMaintenanceAsync(target, _deployBackupPath, _deployCleanupTime);
+        HideDeployDialog();
+    }
+
+    // One dropdown entry per SERVER, never per record: a record's ServerNames can hold a list.
+    private static string OlaTargetKey(ServerConnection record, string server) => record.Id + "|" + server;
+
+    private ServerTarget? OlaTargetFor(string key)
+    {
+        var bar = key.IndexOf('|');
+        if (bar <= 0) return null;
+        var record = _servers.FirstOrDefault(s => s.Id == key[..bar]);
+        var server = record?.GetServerList().FirstOrDefault(
+            n => string.Equals(n, key[(bar + 1)..], StringComparison.OrdinalIgnoreCase));
+        return record == null || server == null ? null : new ServerTarget(record, server);
+    }
+
+    private void MonitorJob(MaintenanceJobStatus job)
+    {
+        Toast.ShowInfo("Maintenance", $"Monitoring {job.JobName} on {job.ServerName}");
+    }
+}
+
+@* PERMISSION: settings — the strongest gate on this wave, and deliberately not run_scripts.
+   This page does three things an Operator should not do unsupervised:
+     1. ToggleEngine() starts and STOPS the ScheduledTaskEngine. On the installed service that
+        engine fires the 02:00 unattended assessment and the portal publish; stopping it silently
+        from a browser at http://192.168.10.32:5170/scheduled-tasks with no credentials on
+        2026-08-01 ([INF] Scheduled task engine stopped), and the same surface answered on the
+        LIVE production service at 127.0.0.1:5155 with zero denial markers.
+     2. SaveTask()/NewTask()/DeleteTask()/ToggleEnabled() author work that runs LATER, UNATTENDED,
+        under the service identity and outside any caller's session — arbitrary T-SQL in
+        task.Query, on a chosen server and database, on a schedule, with results exported to
+        Azure blob and emailed to recipients the task itself names. That is standing configuration
+        with an egress path attached, which is exactly what `settings` is for. run_scripts would
+        let an Operator convert a session-scoped permission into a permanent one.
+     3. DeployOlaMaintenanceAsync() executes BPScripts\01. MaintenanceSolution.sql against the
+        selected server over a raw SqlConnection.
+   Plain IsAuthorized, NOT IsAuthorizedWithBreakGlass. IsAuthorized already grants the
+   loopback BOOTSTRAP hatch on an unconfigured install (RBAC dormant + loopback => allowed) and
+   still denies the LAN. Break-glass adds something else on top: it opens the surface on
+   loopback even when RBAC IS ENFORCED, and round 1 scoped that deliberately to Settings and
+   Onboarding — "the two surfaces that can undo a bad RBAC configuration and nothing else" —
+   because the settings permission also rides /service-management and /audit-log. Extending it
+   here would hand a configured client install its full write surface to any unauthenticated
+   caller on loopback, and would make this page MORE permissive than /query, which runs
+   arbitrary T-SQL behind plain IsAuthorized. Recovery stays where it was designed to be. *@
+@if (!UserState.IsAuthorized("settings"))
+{
+    <div style="padding: 32px;">
+        <AccessDenied RequiredRole="Admin" Message="Scheduled tasks are restricted to Admin users — they run unattended, under the service account, after you have gone." />
+    </div>
+    return;
+}
+
+@* No-Pants gate (#77b): scheduled tasks deploy and run maintenance jobs against your
+   servers, so this page stays inert until the operator opts into No-Pants Mode
+   (Settings > Modes) — matching the Apply nav category and its sibling write pages. *@
+@if (!UserSettings.GetNoPantsMode())
+{
+    <div class="settings-page" style="max-width:760px; padding:32px;">
+        <h2 style="margin:0 0 8px;"><i class="fa-solid fa-lock"></i> No-Pants Mode required</h2>
+        <p style="color:var(--text-muted); font-size:13px;">
+            Scheduled Tasks deploys and runs maintenance jobs directly on your SQL Server instances.
+            Enable <strong>No-Pants Mode</strong> in <strong>Settings &rarr; Modes</strong> to unlock it.
+            It stays hidden and inert until you do.
+        </p>
+    </div>
+    return;
+}
+
+<div class="settings-page" style="max-width: 1400px;">
+    <LiveDataOffNotice DeferredOnly="true" />   @* lane desktop-defers-to-service (INV-DS5) *@
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+        <h2 style="margin: 0;">Scheduled Tasks</h2>
+        <div style="display: flex; gap: 8px; align-items: center;">
+            <span class="severity-badge @(Engine.IsRunning ? "severity-info" : "")"
+                  style="font-size: 12px; padding: 4px 10px;">
+                @(Engine.IsRunning ? "Engine Running" : "Engine Stopped")
+            </span>
+            <button class="settings-btn" @onclick="ToggleEngine">
+                @(Engine.IsRunning ? "Stop" : "Start")
+            </button>
+        </div>
+    </div>
+
+    <!-- Tabs -->
+    <div style="display: flex; gap: 2px; margin-bottom: 16px; border-bottom: 1px solid var(--border);">
+        <button class="sched-tab @(_activeTab == "tasks" ? "active" : "")" @onclick='() => _activeTab = "tasks"'>
+            Tasks (@_tasks.Count)
+        </button>
+        <button class="sched-tab @(_activeTab == "edit" ? "active" : "")" @onclick='() => { if (_editTask == null) NewTask(); _activeTab = "edit"; }'>
+            @(_isNewTask ? "Add Task" : "Edit Task")
+        </button>
+        <button class="sched-tab @(_activeTab == "history" ? "active" : "")" @onclick='() => { LoadHistory(); _activeTab = "history"; }'>
+            Execution History
+        </button>
+        <button class="sched-tab @(_activeTab == "maintenance" ? "active" : "")" @onclick='() => { LoadMaintenance(); _activeTab = "maintenance"; }'>
+            Maintenance
+        </button>
+    </div>
+
+    <!-- Tasks List -->
+    @if (_activeTab == "tasks")
+    {
+        <div style="margin-bottom: 12px;">
+            <button class="settings-btn" @onclick="NewTask">+ Add Task</button>
+        </div>
+        <div class="settings-group">
+            @if (_tasks.Count == 0)
+            {
+                <p style="color: var(--text-muted); padding: 20px; text-align: center;">No scheduled tasks configured. Click "Add Task" to create one.</p>
+            }
+            else
+            {
+                <table class="results-table" style="width: 100%;">
+                    <thead>
+                        <tr>
+                            <th style="width: 40px;">On</th>
+                            <th>Name</th>
+                            <th>Schedule</th>
+                            <th>Server</th>
+                            <th>Output</th>
+                            <th>Last Run</th>
+                            <th>Status</th>
+                            <th style="width: 180px;">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var task in _tasks)
+                        {
+                            var lastExec = _lastExecutions.TryGetValue(task.Id, out var le) ? le : null;
+                            <tr>
+                                <td>
+                                    <input type="checkbox" checked="@task.Enabled"
+                                           @onchange="e => ToggleEnabled(task.Id, (bool)(e.Value ?? false))" />
+                                </td>
+                                <td>
+                                    <strong style="color: var(--text-primary);">@task.Name</strong>
+                                    @if (!string.IsNullOrEmpty(task.Description))
+                                    {
+                                        <br /><span style="font-size: 11px; color: var(--text-muted);">@task.Description</span>
+                                    }
+                                </td>
+                                <td style="font-size: 12px;">@FormatSchedule(task.Schedule)</td>
+                                <td style="font-size: 12px;">@task.Targets.Describe()</td>
+                                <td style="font-size: 11px;">
+                                    @if (task.Output.ExportCsv) { <span class="output-badge">CSV</span> }
+                                    @if (task.Output.UploadToAzureBlob) { <span class="output-badge">Azure</span> }
+                                    @if (task.Output.SendEmail) { <span class="output-badge">Email</span> }
+                                </td>
+                                <td style="font-size: 12px; color: var(--text-muted);">
+                                    @* W7-06 (K7b): "Never" is a claim that the task has not run. When its history could not be read the cell says that instead. *@
+                                    @(lastExec?.StartedAt.ToLocalTime().ToString("g") ?? (_lastExecutionUnread.Contains(task.Id) ? LastRunCouldNotBeRead : "Never"))
+                                </td>
+                                <td>
+                                    @if (lastExec != null)
+                                    {
+                                        <span class="status-badge status-@lastExec.Status.ToLower()">@lastExec.Status</span>
+                                    }
+                                </td>
+                                <td>
+                                    <button class="settings-btn" style="font-size: 10px; padding: 2px 8px;" @onclick="() => EditTask(task)" title="Edit">Edit</button>
+                                    <button class="settings-btn" style="font-size: 10px; padding: 2px 8px;" @onclick="() => RunNow(task)" disabled="@_runningTaskIds.Contains(task.Id)" title="Run Now">
+                                        @if (_runningTaskIds.Contains(task.Id)) { <text>Running...</text> } else { <text>Run Now</text> }
+                                    </button>
+                                    <button class="settings-btn" style="font-size: 10px; padding: 2px 8px; background: var(--red);" @onclick="() => DeleteTask(task.Id)" title="Delete">Del</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    }
+
+    <!-- Edit / Add Task -->
+    @if (_activeTab == "edit" && _editTask != null)
+    {
+        <div class="settings-group" style="max-width: 900px;">
+            <div class="edit-grid">
+                <label>Name</label>
+                <input type="text" @bind="_editTask.Name" placeholder="e.g. Daily Index Rebuild" />
+
+                <label>Description</label>
+                <input type="text" @bind="_editTask.Description" placeholder="Optional description" />
+
+                <label>Schedule</label>
+                <select @bind="_editScheduleType">
+                    <option value="Daily">Daily</option>
+                    <option value="Weekly">Weekly</option>
+                    <option value="Monthly">Monthly</option>
+                    <option value="CustomInterval">Custom Interval</option>
+                </select>
+
+                @if (_editScheduleType != "CustomInterval")
+                {
+                    <label>Time (HH:mm)</label>
+                    <input type="text" @bind="_editTask.Schedule.TimeOfDay" placeholder="HH:mm" />
+                }
+
+                @if (_editScheduleType == "Weekly")
+                {
+                    <label>Day of Week</label>
+                    <select @bind="_editDayOfWeek">
+                        @foreach (var d in Enum.GetValues<DayOfWeek>())
+                        {
+                            <option value="@d">@d</option>
+                        }
+                    </select>
+                }
+
+                @if (_editScheduleType == "Monthly")
+                {
+                    <label>Day of Month</label>
+                    <input type="number" min="1" max="28" @bind="_editDayOfMonth" />
+                }
+
+                @if (_editScheduleType == "CustomInterval")
+                {
+                    <label>Interval (minutes)</label>
+                    <input type="number" min="1" @bind="_editIntervalMinutes" />
+                }
+
+                <label>Task Type</label>
+                <select @bind="_editTask.TaskType">
+                    <option value="@TaskType.SqlQuery">SQL Query</option>
+                    <option value="@TaskType.Assessment">Assessment (full re-scan — feeds baseline timeline)</option>
+                    <option value="@TaskType.Report">Report (branded exec/estate PDF — emailed on a cadence)</option>
+                    <option value="@TaskType.RestoreVerify">Restore-Verify (RESTORE VERIFYONLY of the latest full backup — lite tier)</option>
+                </select>
+
+                <label>Servers</label>
+                @* Lane sched-multi-target: All enabled servers, or a chosen set. The state and every
+                   rule live in ScheduledTaskTargetPicker (both profiles, ScheduledTaskTargetPickerTests);
+                   the save path is ScheduledTasksTargetPickerWiringTests. Structure copied from
+                   ServerConfiguration.razor's instance picker; its styles are classes in ScheduledTasks.css. *@
+                @if (_picker != null)
+                {
+                    <div class="target-picker">
+                        <label class="target-mode">
+                            <input type="radio" name="sched-target-mode" checked="@_picker.AllEnabled" @onchange="() => _picker!.AllEnabled = true" />
+                            All enabled servers <span class="target-help">includes servers you add later</span>
+                        </label>
+                        <label class="target-mode">
+                            <input type="radio" name="sched-target-mode" checked="@(!_picker.AllEnabled)" @onchange="() => _picker!.AllEnabled = false" />
+                            Chosen servers
+                        </label>
+                        @if (!_picker.AllEnabled)
+                        {
+                            <div class="target-picker-head">
+                                <label>
+                                    <input type="checkbox" checked="@_picker.AllTicked" @onchange="e => _picker!.SetAll((bool)(e.Value ?? false))" />
+                                    Select all
+                                </label>
+                                <span class="target-picker-count">@_picker.TickedCount of @_picker.Rows.Count selected</span>
+                            </div>
+                            @if (_picker.Rows.Count == 0)
+                            {
+                                <div class="target-picker-empty">No enabled connections. Add a server on the Servers page first.</div>
+                            }
+                            else
+                            {
+                                <div class="target-picker-grid">
+                                    @foreach (var row in _picker.Rows)
+                                    {
+                                        <label class="target-picker-row @(row.Unowned ? "unowned" : "")">
+                                            <input type="checkbox" @bind="row.Ticked" />
+                                            <span class="target-picker-name">@row.Server</span>
+                                            @if (row.Unowned)
+                                            {
+                                                <span class="target-picker-flag">@ScheduledTaskTargetPicker.UnownedFlag</span>
+                                            }
+                                        </label>
+                                    }
+                                </div>
+                            }
+                        }
+                    </div>
+                }
+
+                @if (_editTask.TaskType == TaskType.SqlQuery)
+                {
+                    <label>Database</label>
+                    <input type="text" @bind="_editTask.Database" placeholder="master" />
+
+                    <label>Timeout (sec)</label>
+                    <input type="number" min="1" max="3600" @bind="_editTask.CommandTimeoutSeconds" />
+
+                    <label>SQL Query</label>
+                    <textarea class="sql-editor" rows="8" @bind="_editTask.Query" placeholder="EXEC dbo.sp_MyProcedure @@Param1 = 1"></textarea>
+                }
+                else if (_editTask.TaskType == TaskType.Assessment)
+                {
+                    <p style="color: var(--text-muted); font-size: 13px; margin: 8px 0;">
+                        <i class="fa-solid fa-circle-info"></i>
+                        Runs the full enabled-check assessment against the selected server(s) on schedule.
+                        The first run freezes the baseline; later runs build the &ldquo;progress since baseline&rdquo; timeline.
+                        No SQL query is needed.
+                    </p>
+                }
+                else if (_editTask.TaskType == TaskType.Report)
+                {
+                    <p style="color: var(--text-muted); font-size: 13px; margin: 8px 0;">
+                        <i class="fa-solid fa-circle-info"></i>
+                        Renders a branded executive briefing (PDF) from the latest posture across the selected
+                        server(s), writes it to <code>output\reports\</code>, and emails it as an attachment on
+                        schedule. It reads the most recent assessment results — pair it with an Assessment task
+                        to keep the posture fresh. No SQL query is needed.
+                    </p>
+
+                    <label>Report</label>
+                    <select @bind="_editTask.Report.Kind">
+                        <option value="@ReportKind.ExecutiveBriefing">Executive Briefing</option>
+                    </select>
+
+                    <label>Company (branding)</label>
+                    <input type="text" @bind="_editTask.Report.CompanyName" placeholder="Leave blank to use the global report company name" />
+
+                    <label>Email Recipients</label>
+                    <textarea rows="3" @bind="_editReportRecipients" placeholder="One address per line. Leave blank to write the PDF to disk only (no email)."></textarea>
+                }
+                else
+                {
+                    <p style="color: var(--text-muted); font-size: 13px; margin: 8px 0;">
+                        <i class="fa-solid fa-circle-info"></i>
+                        Runs <code>RESTORE VERIFYONLY</code> against the <strong>most recent full backup</strong>
+                        of each online user database on the selected server(s) — reading the backup paths from
+                        msdb (striped backups verified as one set), validating page checksums where present.
+                        Each database is classified honestly as <strong>verified</strong>,
+                        <strong>FAILED — backup corrupt</strong> (the real recoverability signal),
+                        <strong>could not be checked</strong> (path unreadable, TDE certificate missing, or
+                        timeout), or <strong>not supported</strong> (URL/Azure-blob backups). Results are
+                        written to <code>output\restore-verify\</code>. No SQL query is needed.
+                    </p>
+                    <p style="color: var(--amber, #d9a441); font-size: 12px; margin: 8px 0;">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                        <strong>Caution:</strong> VERIFYONLY reads every backup file, which adds I/O load.
+                        There is <strong>no business-hours guard</strong> — schedule this off-peak yourself.
+                        Each database respects the command timeout below. Lite tier: disk backups only,
+                        results are written to disk (not emailed). This is a backup-integrity check, not a
+                        full test-restore.
+                    </p>
+
+                    <label>Timeout per DB (sec)</label>
+                    <input type="number" min="1" max="3600" @bind="_editTask.CommandTimeoutSeconds" />
+
+                    <label>Include system DBs</label>
+                    <label class="toggle-label">
+                        <input type="checkbox" @bind="_editTask.RestoreVerify.IncludeSystemDatabases" />
+                        Also verify master / model / msdb backups
+                    </label>
+
+                    <label>Max DBs per run</label>
+                    <input type="number" min="0" max="1000" @bind="_editTask.RestoreVerify.MaxDatabasesPerRun"
+                           placeholder="0 = no cap" />
+                }
+
+                @if (_editTask.TaskType == TaskType.SqlQuery)
+                {
+                    <label>Output Options</label>
+                    <div style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
+                        <label class="toggle-label">
+                            <input type="checkbox" @bind="_editTask.Output.ExportCsv" /> Export CSV
+                        </label>
+                        <label class="toggle-label" style="color: @(BlobExport.IsConfigured ? "var(--text-primary)" : "var(--text-muted)");">
+                            <input type="checkbox" @bind="_editTask.Output.UploadToAzureBlob" disabled="@(!BlobExport.IsConfigured)" /> Upload to Azure
+                            @if (!BlobExport.IsConfigured) { <span style="font-size: 10px;">@(BlobExport.UsesSqldbaDefault ? "(unavailable: see Settings)" : "(not configured)")</span> }
+                        </label>
+                        <label class="toggle-label">
+                            <input type="checkbox" @bind="_editTask.Output.SendEmail" /> Send Email
+                        </label>
+                    </div>
+                }
+                else if (_editTask.TaskType == TaskType.Report)
+                {
+                    <label>Delivery</label>
+                    <div style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
+                        <label class="toggle-label">
+                            <input type="checkbox" @bind="_editTask.Output.SendEmail" /> Email the report (attachment)
+                        </label>
+                    </div>
+                }
+            </div>
+
+            <div style="display: flex; gap: 8px; margin-top: 16px;">
+                <button class="settings-btn" style="background: var(--accent); color: var(--text-primary);" @onclick="SaveTask">Save</button>
+                <button class="settings-btn" style="background: var(--bg-hover);" @onclick="CancelEdit">Cancel</button>
+            </div>
+        </div>
+    }
+
+    <!-- Execution History -->
+    @if (_activeTab == "history")
+    {
+        <div class="settings-group">
+            @if (_executionsNote != null)
+            {
+                @* W7-06 (K7b): an unreadable history is not an empty one. The note stays in the body after the toast has gone. *@
+                <p style="color: var(--orange); padding: 20px; text-align: center;">
+                    <i class="fa-solid fa-triangle-exclamation" style="margin-right:6px;"></i>Execution history could not be read. @_executionsNote
+                </p>
+            }
+            else if (_executions.Count == 0)
+            {
+                <p style="color: var(--text-muted); padding: 20px; text-align: center;">No execution history yet.</p>
+            }
+            else
+            {
+                @* K14 (ruling T3-R6): the list is the newest 100 runs. When older runs were left unread it says so. *@
+                @if (_executionsCapNote != null)
+                {
+                    <p class="sched-executions-cap-note">@_executionsCapNote</p>
+                }
+                <table class="results-table" style="width: 100%;">
+                    <thead>
+                        <tr>
+                            <th>Task</th>
+                            <th>Server</th>
+                            <th>Status</th>
+                            <th>Started</th>
+                            <th>Duration</th>
+                            <th>Rows</th>
+                            <th>Output</th>
+                            <th>Error</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var exec in _executions)
+                        {
+                            <tr>
+                                <td style="color: var(--text-primary);">@exec.TaskName</td>
+                                <td style="font-size: 12px;">@exec.ServerName</td>
+                                <td><span class="status-badge status-@exec.Status.ToLower()">@exec.Status</span></td>
+                                <td style="font-size: 12px;">@exec.StartedAt.ToLocalTime().ToString("g")</td>
+                                <td style="font-size: 12px;">@(exec.DurationSeconds.ToString("F1"))s</td>
+                                <td>@exec.RowCount</td>
+                                <td style="font-size: 11px;">
+                                    @if (!string.IsNullOrEmpty(exec.CsvFilePath)) { <span class="output-badge">CSV</span> }
+                                    @if (!string.IsNullOrEmpty(exec.BlobUri)) { <span class="output-badge">Azure</span> }
+                                    @if (exec.EmailSent) { <span class="output-badge">Email</span> }
+                                </td>
+                                <td style="font-size: 11px; color: var(--danger, #f44336); max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="@SafeErrorText.ForStored(exec.ErrorMessage, UserState, SafeErrorText.RunPhrase(exec.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)))">
+                                    @* INV-LE: stored failure text shows in full only to a full-text caller; others read the run id the log names. Guard: ScheduledTaskHistoryRenderTests. *@
+                                    @SafeErrorText.ForStored(exec.ErrorMessage, UserState, SafeErrorText.RunPhrase(exec.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    }
+
+    <!-- Maintenance Tab -->
+    @if (_activeTab == "maintenance")
+    {
+        @if (_loadingMaintenance)
+        {
+            <LoadingSpinner Message="Loading maintenance status..." />
+        }
+        else
+        {
+            <div style="margin-bottom: 12px;">
+                <button class="settings-btn" @onclick="ShowDeployDialog">Deploy Ola Maintenance Solution</button>
+            </div>
+
+            <div class="settings-group">
+                <h3>Ola Hallengren Maintenance Jobs Status</h3>
+                @if (_maintenanceJobs.Count == 0)
+                {
+                    <p style="color: var(--text-muted); padding: 20px; text-align: center;">No servers configured or maintenance check failed.</p>
+                }
+                else
+                {
+                    <table class="results-table" style="width: 100%;">
+                        <thead>
+                            <tr>
+                                <th>Server</th>
+                                <th>Job Name</th>
+                                <th>Installed</th>
+                                <th>Status</th>
+                                <th>Last Run</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var job in _maintenanceJobs)
+                            {
+                                <tr>
+                                    <td style="color: var(--text-primary);">@job.ServerName</td>
+                                    <td>@job.JobName</td>
+                                    <td>
+                                        @if (job.IsInstalled)
+                                        {
+                                            <span class="status-badge status-success">Yes</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="status-badge status-error">No</span>
+                                        }
+                                    </td>
+                                    <td><span class="status-badge status-@(job.Status.ToLower().Contains("error") ? "error" : "info")">@job.Status</span></td>
+                                    <td style="font-size: 12px;">@(job.LastRun?.ToLocalTime().ToString("g") ?? "Never")</td>
+                                    <td>
+                                        <button class="settings-btn" style="font-size: 10px; padding: 2px 8px;" @onclick="() => MonitorJob(job)" title="Monitor">Monitor</button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+
+            <!-- Deploy Dialog -->
+            @if (_showDeployDialog)
+            {
+                <div class="modal-overlay" @onclick="HideDeployDialog">
+                    <div class="modal-content" @onclick:stopPropagation>
+                        <h3>Deploy Ola Hallengren Maintenance Solution</h3>
+                        <form @onsubmit="DeployMaintenance">
+                            <div class="form-group">
+                                <label>Server</label>
+                                <select @bind="_deployServer">
+                                    <option value="">Select Server</option>
+                                    @foreach (var server in _servers)
+                                    {
+                                        foreach (var name in server.GetServerList())
+                                        {
+                                            <option value="@OlaTargetKey(server, name)">@name</option>
+                                        }
+                                    }
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label>Backup Directory</label>
+                                <input type="text" @bind="_deployBackupPath" placeholder="N:\Backup" />
+                            </div>
+                            <div class="form-group">
+                                <label>Cleanup Time (hours)</label>
+                                <input type="number" @bind="_deployCleanupTime" />
+                            </div>
+                            <div style="display: flex; gap: 8px; margin-top: 16px;">
+                                <button type="submit" class="settings-btn">Deploy</button>
+                                <button type="button" class="settings-btn" @onclick="HideDeployDialog">Cancel</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            }
+        }
+    }
+</div>
+
+<!-- Styles extracted to wwwroot/css/ScheduledTasks.css 2026-05-11 (CLAUDE.md convention). -->
+
+@code {
+    private string _activeTab = "tasks";
+    private List<ScheduledTaskDefinition> _tasks = new();
+    private List<ScheduledTaskExecution> _executions = new();
+    private Dictionary<string, ScheduledTaskExecution> _lastExecutions = new();
+    // W7-06 (K7b, lane antigravity-waves-1-7-land). INVARIANT: a history read that failed is never drawn as "Never" or
+    // "No execution history yet." The ids whose last run could not be read, and the note of an unreadable history list,
+    // are kept here so the BODY says "could not be read" for as long as that is true (the toast goes away).
+    // Site facts: A2SitesP3Tests.
+    private readonly HashSet<string> _lastExecutionUnread = new(StringComparer.Ordinal);
+    private string? _executionsNote;
+    /// <summary>K14 (T3-R6): "Showing the newest N rows..." when the history read reached its cap (CappedRows.NoteOf).</summary>
+    private string? _executionsCapNote;
+    private const string LastRunCouldNotBeRead = "History could not be read";
+    private HashSet<string> _runningTaskIds = new();
+    private ScheduledTaskDefinition? _editTask;
+    private bool _isNewTask;
+
+    // Edit form binding helpers
+    private string _editScheduleType = "Daily";
+    private DayOfWeek _editDayOfWeek = DayOfWeek.Monday;
+    private int _editDayOfMonth = 1;
+    private int _editIntervalMinutes = 60;
+    // MSP #5: Report recipients edited as free text (one address per line), mapped to/from the list.
+    private string _editReportRecipients = "";
+
+    // The server picker's state (lane sched-multi-target). Seeded by NewTask/EditTask from the task's
+    // Targets; SaveTask writes Targets from it, and refuses "Chosen servers" with nothing ticked.
+    private ScheduledTaskTargetPicker? _picker;
+
+    protected override void OnInitialized()
+    {
+        LoadData();
+        Engine.OnTaskCompleted += OnTaskCompleted;
+    }
+
+    private void LoadData()
+    {
+        if (!MayManage) return;
+        _tasks = Definitions.GetAllTasks();
+        _lastExecutions.Clear();
+        _lastExecutionUnread.Clear();
+        string? historyNote = null;
+        foreach (var task in _tasks)
+        {
+            var lastRead = History.GetLastExecution(task.Id);
+            if (lastRead.CouldNotRead)
+            {
+                _lastExecutionUnread.Add(task.Id);   // W7-06: the cell says so, not "Never"
+                historyNote ??= lastRead.NoteText;
+            }
+            else if (lastRead.Value != null)
+                _lastExecutions[task.Id] = lastRead.Value;
+        }
+        if (historyNote != null)
+            Toast.ShowWarning("Scheduled Task History", historyNote);
+    }
+
+    private void LoadHistory()
+    {
+        if (!MayManage) return;
+        var historyRead = History.GetRecentExecutions(100);
+        _executions = historyRead.Value;
+        _executionsNote = historyRead.CouldNotRead ? (historyRead.NoteText ?? HistoryRead.CouldNotReadText) : null;   // W7-06: shown in the body
+        // K14 (T3-R6; census CappedHistoryReadCensusTests): a list cut at its cap says so above the table.
+        _executionsCapNote = historyRead.CouldNotRead ? null : SQLTriage.Data.Services.CappedRows.NoteOf(historyRead.Value);
+        if (historyRead.CouldNotRead && historyRead.NoteText != null)
+            Toast.ShowWarning("Scheduled Task History", historyRead.NoteText);
+    }
+
+    private void ToggleEngine()
+    {
+        if (!MayManage) return;
+        if (HostRole.DefersToHost<ScheduledTaskEngine>()) { Toast.ShowWarning(HostRole.HostOwnsMonitoring()); return; }   // INV-DS4
+        if (Engine.IsRunning) Engine.Stop();
+        else Engine.Start();
+        StateHasChanged();
+    }
+
+    private void ToggleEnabled(string taskId, bool enabled)
+    {
+        if (!MayManage) return;
+        if (!Definitions.SetTaskEnabled(taskId, enabled))
+            Toast.ShowError("Scheduled Tasks", "Could not save scheduled task state. Check file permissions or try again.", 8000);
+        LoadData();
+    }
+
+    private void NewTask()
+    {
+        if (!MayManage) return;
+        _editTask = new ScheduledTaskDefinition();
+        _picker = ScheduledTaskTargetPicker.For(_editTask.Targets, ConnectionManager.GetEnabledConnections());
+        _isNewTask = true;
+        _editScheduleType = "Daily";
+        _editDayOfWeek = DayOfWeek.Monday;
+        _editDayOfMonth = 1;
+        _editIntervalMinutes = 60;
+        _editReportRecipients = "";
+        _activeTab = "edit";
+    }
+
+    private void EditTask(ScheduledTaskDefinition task)
+    {
+        if (!MayManage) return;
+        // Clone for editing: the model's ONE deep copy (I-4, ScheduledTaskDefinitionCloneTests).
+        _editTask = task.Clone();
+        _picker = ScheduledTaskTargetPicker.For(_editTask.Targets, ConnectionManager.GetEnabledConnections());
+        _isNewTask = false;
+        _editScheduleType = task.Schedule.Type.ToString();
+        _editDayOfWeek = task.Schedule.DayOfWeek ?? DayOfWeek.Monday;
+        _editDayOfMonth = task.Schedule.DayOfMonth ?? 1;
+        _editIntervalMinutes = task.Schedule.IntervalMinutes ?? 60;
+        _editReportRecipients = string.Join("\n", task.Report.Recipients);
+        _activeTab = "edit";
+    }
+
+    private void SaveTask()
+    {
+        if (!MayManage) return;
+        if (_editTask == null || string.IsNullOrWhiteSpace(_editTask.Name)) return;
+
+        // The servers come from the picker. "Chosen servers" with nothing ticked is refused here,
+        // before anything is mapped or written, and the editor stays open with the task intact.
+        if (_picker == null) return;
+        if (_picker.Refusal is { } targetRefusal)
+        {
+            Toast.ShowError("Scheduled Tasks", targetRefusal, 8000);
+            return;
+        }
+        _editTask.Targets = _picker.ToTargets();
+
+        // Map schedule type from binding
+        _editTask.Schedule.Type = Enum.Parse<ScheduleType>(_editScheduleType);
+        _editTask.Schedule.DayOfWeek = _editScheduleType == "Weekly" ? _editDayOfWeek : null;
+        _editTask.Schedule.DayOfMonth = _editScheduleType == "Monthly" ? _editDayOfMonth : null;
+        _editTask.Schedule.IntervalMinutes = _editScheduleType == "CustomInterval" ? _editIntervalMinutes : null;
+
+        // MSP #5: parse report recipients from the free-text box (one per line; commas tolerated).
+        _editTask.Report.Recipients = (_editReportRecipients ?? "")
+            .Split(new[] { '\n', '\r', ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(a => a.Trim())
+            .Where(a => a.Length > 0)
+            .ToList();
+
+        var saveResult = _isNewTask
+            ? Definitions.AddTask(_editTask)
+            : Definitions.UpdateTask(_editTask);
+
+        if (!saveResult.Saved)
+        {
+            // Keep the editor open with the task intact so the operator can see the block or save error.
+            var msg = !string.IsNullOrEmpty(saveResult.BlockedReason)
+                ? $"Task blocked: {saveResult.BlockedReason}"
+                : (saveResult.ErrorReason ?? "Could not save scheduled task.");
+            Toast.ShowError("Scheduled Tasks", msg, 8000);
+            return;
+        }
+
+        _editTask = null;
+        _picker = null;
+        _activeTab = "tasks";
+        LoadData();
+        Toast.ShowSuccess("Scheduled Tasks", "Task saved", 3000);
+    }
+
+    private void CancelEdit()
+    {
+        _editTask = null;
+        _activeTab = "tasks";
+    }
+
+    private void DeleteTask(string taskId)
+    {
+        if (!MayManage) return;
+        if (!Definitions.DeleteTask(taskId))
+            Toast.ShowError("Scheduled Tasks", "Could not delete scheduled task. Check file permissions or try again.", 8000);
+        LoadData();
+    }
+
+    private async Task RunNow(ScheduledTaskDefinition task)
+    {
+        if (!NoPants.TryPass("Running a task now", out var npReason)) { Toast.ShowWarning(npReason); return; }
+        if (!MayManage) return;
+        _runningTaskIds.Add(task.Id);
+        StateHasChanged();
+
+        try
+        {
+            await Engine.RunTaskNowAsync(task.Id);
+        }
+        finally
+        {
+            _runningTaskIds.Remove(task.Id);
+            LoadData();
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void OnTaskCompleted()
+    {
+        _ = InvokeAsync(() =>
+        {
+            LoadData();
+            StateHasChanged();
+        });
+    }
+
+    private static string FormatSchedule(TaskSchedule s)
+    {
+        return s.Type switch
+        {
+            ScheduleType.Daily => "Daily at " + s.TimeOfDay,
+            ScheduleType.Weekly => (s.DayOfWeek?.ToString() ?? "Sun") + " at " + s.TimeOfDay,
+            ScheduleType.Monthly => "Day " + (s.DayOfMonth ?? 1) + " at " + s.TimeOfDay,
+            ScheduleType.CustomInterval => "Every " + (s.IntervalMinutes ?? 60) + " min",
+            _ => "Unknown"
+        };
+    }
+
+    public void Dispose()
+    {
+        Engine.OnTaskCompleted -= OnTaskCompleted;
+    }
+}

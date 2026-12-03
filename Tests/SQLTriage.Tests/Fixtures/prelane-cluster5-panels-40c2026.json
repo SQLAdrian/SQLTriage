@@ -1,0 +1,485 @@
+{
+  "_comment": "The twelve pre-change panel bodies of lane live-pain-now stage C, read VERBATIM from Config/dashboard-config.json at 40c20266f177cd4cfc8caab90903df09e377ae71 (the lane base, build 4226) with git show, never hand-copied: the migrator matches on an exact canonical form and silently skips a near-miss. One generation, an installed config the migrator can be run over. Written by meta evidence/live-pain-now-2026-09-27/builderC/register-superseded-c.py. Read by DashboardConfigMigratorCluster5Tests.",
+  "generations": {
+    "40c2026": {
+      "dashboards": [
+        {
+          "id": "live",
+          "panels": [
+            {
+              "id": "live.deadlocks",
+              "title": "Recent Deadlocks",
+              "description": "Deadlock events captured from the system_health extended event session. Shows process details, lock resources, and SQL text.",
+              "enabled": true,
+              "source": "",
+              "panelType": "Deadlock",
+              "chartType": "Line",
+              "height": 400,
+              "refreshIntervalSeconds": 60,
+              "layout": {
+                "column": 1,
+                "order": 11,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "sqlwatch",
+                "sqlServer": "SELECT TOP 20 xed.value('(@timestamp)[1]', 'DATETIME2')\nAS event_time, xed.query('(./data/value/deadlock)[1]') AS deadlock_xml \nFROM (SELECT CAST(st.target_data AS XML) AS target_data \nFROM sys.dm_xe_session_targets st JOIN sys.dm_xe_sessions s ON s.address = st.event_session_address \nWHERE s.name = 'system_health' AND st.target_name = 'ring_buffer'\nAND s.create_time>  dateadd(DAY, -1, sysutcdatetime())  \n)\nAS rb CROSS APPLY rb.target_data.nodes('RingBufferTarget/event') AS xevent(xed) \nWHERE xed.exist('(./data/value/deadlock)[1]') = 1 ORDER BY event_time DESC",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 20,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            },
+            {
+              "id": "live.blocking",
+              "title": "Blocking Chains",
+              "description": "Active blocking sessions with wait durations and SQL text, displayed as a chain tree from head blocker to deepest blocked session.",
+              "enabled": true,
+              "source": "",
+              "panelType": "BlockingTree",
+              "chartType": "Line",
+              "height": 300,
+              "refreshIntervalSeconds": 5,
+              "layout": {
+                "column": 1,
+                "order": 10,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "sqlwatch",
+                "sqlServer": "SELECT l.request_session_id AS WaitSpid, DB_NAME(l.resource_database_id) AS DatabaseName, l.resource_type AS LockType, wt.blocking_session_id AS BlockerSpid, wt.wait_type AS WaitType, wt.wait_duration_ms AS WaitDurationMs, ISNULL(wst.text, '') AS WaitStatement, ISNULL(bst.text, '') AS BlockerStatement FROM sys.dm_tran_locks l WITH (NOLOCK) JOIN sys.dm_os_waiting_tasks wt WITH (NOLOCK) ON l.lock_owner_address = wt.resource_address OUTER APPLY sys.dm_exec_sql_text((SELECT sql_handle FROM sys.dm_exec_requests WHERE session_id = l.request_session_id)) wst OUTER APPLY sys.dm_exec_sql_text((SELECT sql_handle FROM sys.dm_exec_requests WHERE session_id = wt.blocking_session_id)) bst WHERE wt.blocking_session_id IS NOT NULL ORDER BY wt.wait_duration_ms DESC",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 500,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            }
+          ]
+        },
+        {
+          "id": "correlation",
+          "panels": [
+            {
+              "id": "corr.waits",
+              "title": "Top Wait Categories \u2014 ms/sec",
+              "description": "Wait time per second by category since SQL Server started \u2014 normalised so it is comparable across uptime lengths.",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 260,
+              "refreshIntervalSeconds": 60,
+              "layout": {
+                "column": 0,
+                "order": 2,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT TOP 15\n  wait_type AS [Wait Type],\n  CAST(wait_time_ms * 1.0 / NULLIF(DATEDIFF(s, sqlserver_start_time, GETDATE()), 0) AS DECIMAL(10,2)) AS [ms/sec],\n  CAST(waiting_tasks_count * 1.0 / NULLIF(DATEDIFF(s, sqlserver_start_time, GETDATE()), 0) AS DECIMAL(10,4)) AS [Tasks/sec],\n  CAST(wait_time_ms * 1.0 / NULLIF(waiting_tasks_count, 0) AS DECIMAL(10,2)) AS [Avg Wait ms]\nFROM sys.dm_os_wait_stats\nCROSS JOIN sys.dm_os_sys_info\nWHERE wait_type NOT IN (\n  'SLEEP_TASK','BROKER_TO_FLUSH','BROKER_TASK_STOP','CLR_AUTO_EVENT',\n  'DISPATCHER_QUEUE_SEMAPHORE','FT_IFTS_SCHEDULER_IDLE_WAIT',\n  'HADR_WORK_QUEUE','HADR_FILESTREAM_IOMGR_IOCOMPLETION','HADR_CLUSAPI_CALL',\n  'HADR_TIMER_TASK','HADR_TRANSPORT_DRAINED','ONDEMAND_TASK_QUEUE',\n  'REQUEST_FOR_DEADLOCK_SEARCH','RESOURCE_QUEUE','SERVER_IDLE_CHECK',\n  'SLEEP_DBSTARTUP','SLEEP_DBRECOVER','SLEEP_DBTASK','SLEEP_MASTERDBREADY',\n  'SLEEP_MASTERMDREADY','SLEEP_MASTERUPGRADED','SLEEP_MSDBSTARTUP',\n  'SLEEP_TEMPDBSTARTUP','SNI_HTTP_ACCEPT','SP_SERVER_DIAGNOSTICS_SLEEP',\n  'SQLTRACE_BUFFER_FLUSH','WAITFOR','WAITFOR_TASKSHUTDOWN',\n  'WAIT_XTP_OFFLINE_CKPT_NEW_LOG','XE_DISPATCHER_WAIT','XE_TIMER_EVENT',\n  'BROKER_EVENTHANDLER','CHECKPOINT_QUEUE','DBMIRROR_EVENTS_QUEUE',\n  'SQLTRACE_INCREMENTAL_FLUSH_SLEEP','SQLTRACE_WAIT_ENTRIES','SLEEP_BUFFERPOOL_SERVIS'\n)\n  AND wait_time_ms > 0\nORDER BY [ms/sec] DESC",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 500,
+              "dataGridTopRows": 15,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            },
+            {
+              "id": "queryperf.wait_stats",
+              "title": "Query Wait Statistics (Top 10)",
+              "description": "Wait statistics, cumulative since the counters were last reset or SQL Server last started - identify what queries wait on (I/O, CPU, locks).",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 280,
+              "refreshIntervalSeconds": 10,
+              "layout": {
+                "column": 0,
+                "order": 9,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT TOP 10\n    wait_type AS [Wait Type],\n    waiting_tasks_count AS [Waiting Tasks],\n    CAST(wait_time_ms / 1000.0 AS DECIMAL(14,2)) AS [Total Wait (s)],\n    CAST(signal_wait_time_ms / 1000.0 AS DECIMAL(14,2)) AS [Signal Wait (s)],\n    CAST((wait_time_ms - signal_wait_time_ms) / 1000.0 AS DECIMAL(14,2)) AS [Resource Wait (s)],\n    CAST(wait_time_ms * 1.0 / NULLIF(waiting_tasks_count,0) AS DECIMAL(10,2)) AS [Avg Wait ms]\nFROM sys.dm_os_wait_stats\nWHERE wait_type NOT IN (\n  'SLEEP_TASK','BROKER_TO_FLUSH','BROKER_TASK_STOP','CLR_AUTO_EVENT',\n  'DISPATCHER_QUEUE_SEMAPHORE','FT_IFTS_SCHEDULER_IDLE_WAIT',\n  'HADR_WORK_QUEUE','ONDEMAND_TASK_QUEUE','REQUEST_FOR_DEADLOCK_SEARCH',\n  'RESOURCE_QUEUE','SERVER_IDLE_CHECK','SLEEP_DBSTARTUP','SLEEP_DBRECOVER',\n  'SLEEP_MASTERDBREADY','SLEEP_MASTERMDREADY','SLEEP_MASTERUPGRADED',\n  'SLEEP_MSDBSTARTUP','SLEEP_TEMPDBSTARTUP','SNI_HTTP_ACCEPT',\n  'SP_SERVER_DIAGNOSTICS_SLEEP','SQLTRACE_BUFFER_FLUSH','WAITFOR',\n  'XE_DISPATCHER_WAIT','XE_TIMER_EVENT','BROKER_EVENTHANDLER',\n  'CHECKPOINT_QUEUE','SQLTRACE_INCREMENTAL_FLUSH_SLEEP'\n)\n  AND wait_time_ms > 0\nORDER BY wait_time_ms DESC",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 10,
+              "dataGridTopRows": 10,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            }
+          ]
+        },
+        {
+          "id": "bpcheck",
+          "panels": [
+            {
+              "id": "bp.wait_stats",
+              "title": "Top Wait Stats by Category (cumulative since restart)",
+              "description": "",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 250,
+              "refreshIntervalSeconds": null,
+              "layout": {
+                "column": 1,
+                "order": 12,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "sqlwatch",
+                "sqlServer": "\r\n;WITH Waits AS (\r\n    SELECT\r\n        wait_type,\r\n        wait_time_ms / 1000.0                                                           AS wait_time_s,\r\n        signal_wait_time_ms / 1000.0                                                    AS signal_wait_time_s,\r\n        (wait_time_ms - signal_wait_time_ms) / 1000.0                                  AS resource_wait_time_s,\r\n        100.0 * wait_time_ms / NULLIF(SUM(wait_time_ms) OVER (), 0)                   AS pct,\r\n        ROW_NUMBER() OVER (ORDER BY wait_time_ms DESC)                                  AS rn\r\n    FROM sys.dm_os_wait_stats WITH (NOLOCK)\r\n    WHERE wait_type NOT IN (\r\n        'RESOURCE_QUEUE','SQLTRACE_INCREMENTAL_FLUSH_SLEEP','SP_SERVER_DIAGNOSTICS_SLEEP',\r\n        'SOSHOST_SLEEP','QDS_PERSIST_TASK_MAIN_LOOP_SLEEP','QDS_CLEANUP_STALE_QUERIES_TASK_MAIN_LOOP_SLEEP',\r\n        'LOGMGR_QUEUE','CHECKPOINT_QUEUE','REQUEST_FOR_DEADLOCK_SEARCH','XE_TIMER_EVENT',\r\n        'BROKER_TASK_STOP','CLR_MANUAL_EVENT','CLR_AUTO_EVENT','DISPATCHER_QUEUE_SEMAPHORE',\r\n        'FT_IFTS_SCHEDULER_IDLE_WAIT','BROKER_TO_FLUSH','XE_DISPATCHER_WAIT','XE_DISPATCHER_JOIN',\r\n        'MSQL_XP','WAIT_FOR_RESULTS','CLR_SEMAPHORE','LAZYWRITER_SLEEP','SLEEP_TASK',\r\n        'SLEEP_SYSTEMTASK','SQLTRACE_BUFFER_FLUSH','WAITFOR','BROKER_EVENTHANDLER','TRACEWRITE',\r\n        'FT_IFTSHC_MUTEX','BROKER_RECEIVE_WAITFOR','ONDEMAND_TASK_QUEUE','DBMIRROR_EVENTS_QUEUE',\r\n        'DBMIRRORING_CMD','BROKER_TRANSMITTER','SQLTRACE_WAIT_ENTRIES','SLEEP_BPOOL_FLUSH',\r\n        'SQLTRACE_LOCK','DIRTY_PAGE_POLL','HADR_FILESTREAM_IOMGR_IOCOMPLETION',\r\n        'WAIT_XTP_OFFLINE_CKPT_NEW_LOG'\r\n    )\r\n    AND wait_type NOT LIKE 'SLEEP_%'\r\n)\r\nSELECT\r\n    W1.wait_type,\r\n    CAST(W1.wait_time_s        AS DECIMAL(14,2)) AS wait_time_s,\r\n    CAST(W1.signal_wait_time_s AS DECIMAL(14,2)) AS signal_wait_time_s,\r\n    CAST(W1.pct                AS DECIMAL(14,2)) AS pct,\r\n    CASE\r\n        WHEN W1.wait_type = 'SOS_SCHEDULER_YIELD'                              THEN 'CPU'\r\n        WHEN W1.wait_type = 'THREADPOOL'                                       THEN 'CPU - Worker Threads'\r\n        WHEN W1.wait_type IN ('CXPACKET','EXCHANGE','CXCONSUMER',\r\n             'HTBUILD','HTDELETE','HTMEMO','HTREINIT','HTREPARTITION')         THEN 'CPU - Parallelism'\r\n        WHEN W1.wait_type LIKE 'LCK_%' OR W1.wait_type = 'LOCK'               THEN 'Lock'\r\n        WHEN W1.wait_type LIKE 'LATCH_%'                                       THEN 'Latch'\r\n        WHEN W1.wait_type LIKE 'PAGELATCH_%'                                   THEN 'Buffer Latch'\r\n        WHEN W1.wait_type LIKE 'PAGEIOLATCH_%'                                 THEN 'Buffer IO'\r\n        WHEN W1.wait_type IN ('LOGMGR','LOGBUFFER','LOGMGR_FLUSH','WRITELOG') THEN 'Tran Log IO'\r\n        WHEN W1.wait_type IN ('ASYNC_NETWORK_IO','NET_WAITFOR_PACKET')         THEN 'Network IO'\r\n        WHEN W1.wait_type LIKE 'RESOURCE_SEMAPHORE_%'                          THEN 'Memory - Compilation'\r\n        WHEN W1.wait_type IN ('UTIL_PAGE_ALLOC','SOS_VIRTUALMEMORY_LOW',\r\n             'SOS_RESERVEDMEMBLOCKLIST','RESOURCE_SEMAPHORE','CMEMTHREAD')     THEN 'Memory'\r\n        ELSE 'Other'\r\n    END AS wait_category\r\nFROM Waits W1\r\nWHERE W1.wait_time_s >= 0.01\r\nORDER BY W1.rn",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "%",
+              "valueFormat": "",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 500,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            }
+          ]
+        },
+        {
+          "id": "livedbhealth",
+          "panels": [
+            {
+              "id": "dbh.security_overview",
+              "title": "Database Security & Recovery Overview",
+              "description": "Per-database TDE status, encryption state, recovery model, RCSI, ADR, compatibility level and VLF count. Key configuration baseline for each database.",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 300,
+              "refreshIntervalSeconds": 300,
+              "layout": {
+                "column": 0,
+                "order": 4,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT d.name AS [Database], d.compatibility_level AS [Compat], d.recovery_model_desc AS [Recovery], CASE d.is_encrypted WHEN 1 THEN 'Yes' ELSE 'No' END AS [TDE], ISNULL((SELECT state_desc FROM sys.dm_database_encryption_keys ek WHERE ek.database_id=d.database_id),'N/A') AS [Encrypt State], CASE d.is_read_committed_snapshot_on WHEN 1 THEN 'Yes' ELSE 'No' END AS [RCSI], CASE d.is_accelerated_database_recovery_on WHEN 1 THEN 'Yes' ELSE 'No' END AS [ADR], CASE d.is_query_store_on WHEN 1 THEN 'Yes' ELSE 'No' END AS [QStore], d.page_verify_option_desc AS [Page Verify], d.is_auto_close_on AS [AutoClose], d.is_auto_shrink_on AS [AutoShrink] FROM sys.databases d WHERE d.database_id > 4 AND d.state_desc = 'ONLINE' ORDER BY d.name",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 200,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            },
+            {
+              "id": "dbh.compression_candidates",
+              "title": "Compression Candidates \u2014 Uncompressed Tables",
+              "description": "Largest uncompressed tables (>10 MB) across all online databases. Row or page compression typically achieves 40-70% space reduction.",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 280,
+              "refreshIntervalSeconds": 600,
+              "layout": {
+                "column": 0,
+                "order": 13,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT TOP 30\n  DB_NAME()                         AS [Database],\n  OBJECT_SCHEMA_NAME(p.object_id)   AS [Schema],\n  OBJECT_NAME(p.object_id)          AS [Table],\n  p.data_compression_desc           AS [Compression],\n  SUM(a.total_pages) * 8 / 1024     AS [Total MB],\n  SUM(a.used_pages)  * 8 / 1024     AS [Used MB],\n  SUM(p.rows)                       AS [Rows]\nFROM sys.partitions p\nJOIN sys.allocation_units a ON p.partition_id = a.container_id\nWHERE p.index_id IN (0,1)\n  AND p.data_compression_desc = 'NONE'\n  AND OBJECT_SCHEMA_NAME(p.object_id) NOT IN ('sys','INFORMATION_SCHEMA')\nGROUP BY p.object_id, p.data_compression_desc\nHAVING SUM(a.total_pages) * 8 / 1024 > 10\nORDER BY [Total MB] DESC",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 500,
+              "dataGridTopRows": 30,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            },
+            {
+              "id": "dbh.enterprise_features",
+              "title": "Enterprise Features In Use",
+              "description": "Enterprise-tier SQL Server features active on this instance \u2014 relevant for licensing reviews and edition downgrade impact assessment.",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 240,
+              "refreshIntervalSeconds": 600,
+              "layout": {
+                "column": 0,
+                "order": 14,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT feature_name AS [Feature], feature_id AS [Feature ID]\nFROM sys.dm_db_persisted_sku_features\nWHERE DB_ID() > 4\nUNION ALL\nSELECT 'Always On Availability Groups', 100\nWHERE EXISTS (SELECT 1 FROM sys.availability_groups)\nUNION ALL\nSELECT 'Resource Governor', 101\nWHERE EXISTS (SELECT 1 FROM sys.resource_governor_configuration WHERE is_enabled = 1)\nUNION ALL\nSELECT 'Transparent Data Encryption (TDE)', 102\nWHERE EXISTS (SELECT 1 FROM sys.databases WHERE is_encrypted = 1 AND database_id > 4)\nUNION ALL\nSELECT 'Change Data Capture (CDC)', 103\nWHERE EXISTS (SELECT 1 FROM sys.databases WHERE is_cdc_enabled = 1)\nUNION ALL\nSELECT 'Database Audit', 104\nWHERE EXISTS (SELECT 1 FROM sys.database_audit_specifications WHERE is_state_enabled = 1)\nUNION ALL\nSELECT 'Columnstore Indexes', 105\nWHERE EXISTS (SELECT 1 FROM sys.indexes WHERE type IN (5,6))\nUNION ALL\nSELECT 'In-Memory OLTP (Hekaton)', 106\nWHERE EXISTS (SELECT 1 FROM sys.filegroups WHERE type = 'FX')\nORDER BY [Feature]",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 500,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            }
+          ]
+        },
+        {
+          "id": "backuphealth",
+          "panels": [
+            {
+              "id": "backuphealth.no_full_backup",
+              "title": "DBs Without Full Backup (7d)",
+              "description": "Databases with no full backup in the last 7 days.",
+              "enabled": true,
+              "source": "",
+              "panelType": "StatCard",
+              "chartType": "Line",
+              "height": 0,
+              "refreshIntervalSeconds": null,
+              "layout": {
+                "column": 0,
+                "order": 0,
+                "spanColumns": false
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT CAST(COUNT(*) AS FLOAT) AS [Value] FROM sys.databases d WHERE d.database_id > 4 AND d.state = 0 AND d.name NOT IN (SELECT DISTINCT database_name FROM msdb.dbo.backupset WHERE type = 'D' AND backup_finish_date >= DATEADD(DAY,-7,GETDATE()))",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [
+                {
+                  "operator": ">=",
+                  "value": 1,
+                  "color": "#ff9800",
+                  "label": "Warning"
+                },
+                {
+                  "operator": ">=",
+                  "value": 3,
+                  "color": "#f44336",
+                  "label": "Critical"
+                }
+              ],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 500,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            },
+            {
+              "id": "backuphealth.no_log_backup",
+              "title": "DBs Without Log Backup (1h)",
+              "description": "FULL recovery model databases with no transaction log backup in the last hour.",
+              "enabled": true,
+              "source": "",
+              "panelType": "StatCard",
+              "chartType": "Line",
+              "height": 0,
+              "refreshIntervalSeconds": null,
+              "layout": {
+                "column": 0,
+                "order": 1,
+                "spanColumns": false
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT CAST(COUNT(*) AS FLOAT) AS [Value] FROM sys.databases d WHERE d.recovery_model = 1 AND d.database_id > 4 AND d.state = 0 AND d.name NOT IN (SELECT DISTINCT database_name FROM msdb.dbo.backupset WHERE type = 'L' AND backup_finish_date >= DATEADD(HOUR,-1,GETDATE()))",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [
+                {
+                  "operator": ">=",
+                  "value": 1,
+                  "color": "#ff9800",
+                  "label": "Warning"
+                },
+                {
+                  "operator": ">=",
+                  "value": 3,
+                  "color": "#f44336",
+                  "label": "Critical"
+                }
+              ],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 500,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            }
+          ]
+        },
+        {
+          "id": "liveindexes",
+          "panels": [
+            {
+              "id": "liveindexes.fragmentation",
+              "title": "Index Fragmentation (>30%)",
+              "description": "Indexes with over 30% fragmentation and more than 100 pages. Candidates for REBUILD or REORGANIZE.",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 320,
+              "refreshIntervalSeconds": null,
+              "layout": {
+                "column": 0,
+                "order": 2,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT TOP 30 DB_NAME(s.database_id) AS [Database], OBJECT_NAME(s.object_id,s.database_id) AS [Table], i.name AS [Index], s.index_type_desc AS [Type], CAST(s.avg_fragmentation_in_percent AS DECIMAL(5,1)) AS [Frag %], s.page_count AS [Pages] FROM sys.dm_db_index_physical_stats(NULL,NULL,NULL,NULL,N'LIMITED') s JOIN sys.indexes i ON s.object_id = i.object_id AND s.index_id = i.index_id WHERE s.avg_fragmentation_in_percent > 30 AND s.page_count > 100 AND i.name IS NOT NULL ORDER BY s.avg_fragmentation_in_percent DESC",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 30,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            },
+            {
+              "id": "liveindexes.unused",
+              "title": "Unused Indexes (Write-Heavy)",
+              "description": "Indexes with zero reads but active writes since last restart. Candidates for removal to reduce write overhead.",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 320,
+              "refreshIntervalSeconds": null,
+              "layout": {
+                "column": 0,
+                "order": 3,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT TOP 20 DB_NAME(u.database_id) AS [Database], OBJECT_NAME(u.object_id,u.database_id) AS [Table], i.name AS [Index], u.user_seeks AS [Seeks], u.user_scans AS [Scans], u.user_lookups AS [Lookups], u.user_updates AS [Writes] FROM sys.dm_db_index_usage_stats u JOIN sys.indexes i ON u.object_id = i.object_id AND u.index_id = i.index_id WHERE u.user_seeks = 0 AND u.user_scans = 0 AND u.user_lookups = 0 AND i.name IS NOT NULL AND i.index_id > 1 AND u.user_updates > 0 ORDER BY u.user_updates DESC",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 20,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

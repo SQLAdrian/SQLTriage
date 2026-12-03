@@ -1,0 +1,507 @@
+{
+  "_comment": "The lane-base bodies of every panel lane crossdash-panel-id-collision still renames or re-databases, read VERBATIM from Config/dashboard-config.json at 939ba47 (dev main, build 4178, the lane's base) by script, never retyped: the migrator matches on an exact canonical form and silently skips a near-miss. This is what an install that never edited these panels carries today. Three are renamed (instance/repo.file_stats, instance/repo.checks, longqueries/repo.long_queries) and ten now name SQLWATCH (nine on the Repository dashboard and instance/instance.ks2). instance/repo.perf_counters is left out: it keeps its shared id by ruling (decisions 2026-09-25 10:4x, XD-D4') and the lane does not change it. Each panel keeps its enabled toggle. Read by DashboardConfigMigratorTests.Every_lane_base_body_this_lane_changes_rebases_onto_its_shipped_target and DashboardPanelIdUniquenessTests.The_ruled_shared_id_resolves_as_it_did_before_the_lane (gate finding G2).",
+  "dashboards": [
+    {
+      "id": "instance",
+      "panels": [
+        {
+          "id": "repo.checks",
+          "title": "Health Checks",
+          "description": null,
+          "enabled": false,
+          "source": "",
+          "panelType": "CheckStatus",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 0,
+            "order": 0,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\r\nSELECT\r\n    d.check_status AS [Status],\r\n    COUNT(*) AS [Count]\r\nFROM dbo.sqlwatch_logger_check d WITH (NOLOCK)\r\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\r\n    ON h.snapshot_time = d.snapshot_time\r\n    AND h.snapshot_type_id = d.snapshot_type_id\r\n    AND h.sql_instance = d.sql_instance\r\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\r\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\r\nGROUP BY d.check_status",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "SQLWATCH",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        },
+        {
+          "id": "repo.file_stats",
+          "title": "File IO Throughput MB/s",
+          "description": null,
+          "enabled": true,
+          "source": "",
+          "panelType": "TimeSeries",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 2,
+            "order": 8,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "SELECT\n    h.report_time AS [Time],\n    'MB Read/s' AS [Series],\n    CONVERT(MONEY,SUM(CASE WHEN ISNULL(d.delta_seconds,0) > 0 THEN d.num_of_bytes_read_delta / d.delta_seconds ELSE 0 END))/1024/1024 AS [Value]\nFROM dbo.sqlwatch_logger_perf_file_stats d WITH (NOLOCK)\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\n    ON h.snapshot_time = d.snapshot_time\n    AND h.snapshot_type_id = d.snapshot_type_id\n    AND h.sql_instance = d.sql_instance\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\nGROUP BY h.report_time\n\nUNION ALL\n\nSELECT\n    h.report_time AS [Time],\n    'MB Written/s' AS [Series],\n    CONVERT(MONEY,SUM(CASE WHEN ISNULL(d.delta_seconds,0) > 0 THEN d.num_of_bytes_written_delta / d.delta_seconds ELSE 0 END))/1024/1024 AS [Value]\nFROM dbo.sqlwatch_logger_perf_file_stats d WITH (NOLOCK)\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\n    ON h.snapshot_time = d.snapshot_time\n    AND h.snapshot_type_id = d.snapshot_type_id\n    AND h.sql_instance = d.sql_instance\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\nGROUP BY h.report_time\nORDER BY [Time]",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "SQLWATCH",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        },
+        {
+          "id": "instance.ks2",
+          "title": "More Key Stats",
+          "description": "Secondary health indicator tracking critical performance thresholds.",
+          "enabled": false,
+          "source": "",
+          "panelType": "TextCard",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 0,
+            "order": 49,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\nselect TOP 1\n 'Connection Memory (MB)'\t\t= CONVERT(INT,avg(case when mpc.counter_name = 'Connection Memory (KB)' then pc.[cntr_value_calculated]/1024\telse null end))\n ,'Optimizer Memory (MB)'\t\t= CONVERT(INT,avg(case when mpc.counter_name = 'Optimizer Memory (KB)' then pc.[cntr_value_calculated]/1024\t\telse null end))\n ,'SQL Cache Memory (MB)'\t\t= CONVERT(INT,avg(case when mpc.counter_name = 'SQL Cache Memory (KB)' then pc.[cntr_value_calculated]/1024\t\telse null end))\n ,'Total Server Memory (MB)'\t= CONVERT(INT,avg(case when mpc.counter_name = 'Total Server Memory (KB)' then pc.[cntr_value_calculated]/1024\telse null end))\n ,'Stolen Server Memory (MB)'\t= CONVERT(INT,avg(case when mpc.counter_name = 'Stolen Server Memory (KB)' then pc.[cntr_value_calculated]/1024 else null end))\n ,'Target Server Memory (MB)'\t= CONVERT(INT,avg(case when mpc.counter_name = 'Target Server Memory (KB)' then pc.[cntr_value_calculated]/1024 else null end))\nfrom [dbo].[sqlwatch_logger_perf_os_performance_counters] pc\n\ninner join [dbo].[sqlwatch_meta_performance_counter] mpc\non pc.sql_instance = mpc.sql_instance\nand pc.performance_counter_id = mpc.performance_counter_id\n\nWHERE 1=1--snapshot_time BETWEEN @TimeFrom AND @TimeTo\n\nand pc.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\nand mpc.counter_name in ('CPU usage %'\n ,'Batch Requests/sec'\n ,'Logins/sec'\n ,'Transactions/sec'\n ,'User Connections'\n ,'SQL Compilations/sec'\n ,'Bytes Sent to Replica/sec'\n ,'Bytes Received from Replica/sec'\n ,'Processor Time %'\n ,'% Processor Time'\n \n ,'Connection Memory (KB)'\n ,'Optimizer Memory (KB)'\n ,'SQL Cache Memory (KB)'\n ,'Total Server Memory (KB)'\n ,'Stolen Server Memory (KB)'\n , 'Target Server Memory (KB)'\n )\n\ngroup by pc.snapshot_time\norder by pc.snapshot_time DESC",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "master",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        }
+      ]
+    },
+    {
+      "id": "longqueries",
+      "panels": [
+        {
+          "id": "repo.long_queries",
+          "title": "Long Running Queries",
+          "description": null,
+          "enabled": true,
+          "source": "",
+          "panelType": "TimeSeries",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 1,
+            "order": 5,
+            "spanColumns": true
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "SELECT [Time]=event_time, [Series] = 'Long queries', [Value] = count(*)\nFROM [dbo].[vw_sqlwatch_report_fact_xes_long_queries]\nWHERE report_time BETWEEN @TimeFrom AND @TimeTo\n    AND sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\nGROUP BY event_time\nORDER BY  [Time] desc",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "SQLWATCH",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        }
+      ]
+    },
+    {
+      "id": "repository",
+      "panels": [
+        {
+          "id": "repo.instance_count",
+          "title": "Instances",
+          "description": "Total count of SQL Server instances being monitored by SQLWATCH.",
+          "enabled": true,
+          "source": "",
+          "panelType": "StatCard",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 0,
+            "order": 1,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\r\nSELECT COUNT(DISTINCT sql_instance) AS [Value]\r\nFROM dbo.sqlwatch_config_sql_instance WITH (NOLOCK)\r\nWHERE repo_collector_is_active = 1",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "master",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        },
+        {
+          "id": "repo.process_memory",
+          "title": "SQL Memory",
+          "description": "SQL Server process memory usage across all monitored instances.",
+          "enabled": true,
+          "source": "",
+          "panelType": "StatCard",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 0,
+            "order": 2,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\r\nSELECT TOP 1\r\n    h.report_time AS [Time],\r\n    'Memory %' AS [Series],\r\n    d.memory_utilization_percentage AS [Value]\r\nFROM dbo.sqlwatch_logger_perf_os_process_memory d WITH (NOLOCK)\r\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\r\n    ON h.snapshot_time = d.snapshot_time\r\n    AND h.snapshot_type_id = d.snapshot_type_id\r\n    AND h.sql_instance = d.sql_instance\r\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\r\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\r\nORDER BY h.report_time DESC",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "master",
+          "statUnit": "%",
+          "statThresholdKey": "SQL Memory",
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [
+            {
+              "operator": ">=",
+              "value": 0,
+              "color": "#1b5e20",
+              "label": "Normal"
+            },
+            {
+              "operator": ">=",
+              "value": 85,
+              "color": "#ff9800",
+              "label": "Warning"
+            },
+            {
+              "operator": ">=",
+              "value": 95,
+              "color": "#f44336",
+              "label": "Critical"
+            }
+          ],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        },
+        {
+          "id": "repo.schedulers",
+          "title": "Pending Queue",
+          "description": "Scheduler activity and runnable task counts aggregated across instances.",
+          "enabled": true,
+          "source": "",
+          "panelType": "StatCard",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 0,
+            "order": 3,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\r\nSELECT TOP 1\r\n    h.report_time AS [Time],\r\n    'Pending' AS [Series],\r\n    d.work_queue_count AS [Value]\r\nFROM dbo.sqlwatch_logger_perf_os_schedulers d WITH (NOLOCK)\r\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\r\n    ON h.snapshot_time = d.snapshot_time\r\n    AND h.snapshot_type_id = d.snapshot_type_id\r\n    AND h.sql_instance = d.sql_instance\r\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\r\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\r\nORDER BY h.report_time DESC",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "master",
+          "statUnit": "",
+          "statThresholdKey": "Pending",
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [
+            {
+              "operator": ">=",
+              "value": 0,
+              "color": "#1b5e20",
+              "label": "Normal"
+            },
+            {
+              "operator": ">=",
+              "value": 1,
+              "color": "#f44336",
+              "label": "Critical"
+            }
+          ],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        },
+        {
+          "id": "repo.checks",
+          "title": "Health Checks",
+          "description": "SQLWATCH health check status across all instances showing pass/fail/warning counts.",
+          "enabled": true,
+          "source": "",
+          "panelType": "CheckStatus",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 0,
+            "order": 4,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\r\nSELECT\r\n    d.check_status AS [Status],\r\n    COUNT(*) AS [Count]\r\nFROM dbo.sqlwatch_logger_check d WITH (NOLOCK)\r\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\r\n    ON h.snapshot_time = d.snapshot_time\r\n    AND h.snapshot_type_id = d.snapshot_type_id\r\n    AND h.sql_instance = d.sql_instance\r\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\r\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\r\nGROUP BY d.check_status",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "master",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        },
+        {
+          "id": "repo.cpu",
+          "title": "CPU Utilization",
+          "description": "CPU utilization trends across all monitored instances.",
+          "enabled": true,
+          "source": "",
+          "panelType": "TimeSeries",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 1,
+            "order": 1,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\r\nSELECT\r\n    h.report_time AS [Time],\r\n    m.counter_name AS [Series],\r\n    d.cntr_value_calculated AS [Value]\r\nFROM dbo.sqlwatch_logger_perf_os_performance_counters d WITH (NOLOCK)\r\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\r\n    ON h.snapshot_time = d.snapshot_time\r\n    AND h.snapshot_type_id = d.snapshot_type_id\r\n    AND h.sql_instance = d.sql_instance\r\nINNER JOIN dbo.sqlwatch_meta_performance_counter m WITH (NOLOCK)\r\n    ON m.sql_instance = d.sql_instance\r\n    AND m.performance_counter_id = d.performance_counter_id\r\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\r\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\r\n    AND m.counter_name IN ('Processor Time %','Privileged Time %','User Time %')\r\n    AND m.cntr_type <> 1073939712\r\nORDER BY h.report_time",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "master",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        },
+        {
+          "id": "repo.perf_counters",
+          "title": "Performance Counters",
+          "description": "Key performance counter metrics aggregated from all instances.",
+          "enabled": true,
+          "source": "",
+          "panelType": "TimeSeries",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 2,
+            "order": 2,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\r\nSELECT\r\n    h.report_time AS [Time],\r\n    m.counter_name AS [Series],\r\n    d.cntr_value_calculated AS [Value]\r\nFROM dbo.sqlwatch_logger_perf_os_performance_counters d WITH (NOLOCK)\r\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\r\n    ON h.snapshot_time = d.snapshot_time\r\n    AND h.snapshot_type_id = d.snapshot_type_id\r\n    AND h.sql_instance = d.sql_instance\r\nINNER JOIN dbo.sqlwatch_meta_performance_counter m WITH (NOLOCK)\r\n    ON m.sql_instance = d.sql_instance\r\n    AND m.performance_counter_id = d.performance_counter_id\r\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\r\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\r\n    AND m.counter_name IN ('Batch Requests/Sec','Readahead pages/sec','Transactions/sec','Processes blocked')\r\n    AND m.cntr_type <> 1073939712\r\nORDER BY h.report_time",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "master",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        },
+        {
+          "id": "repo.wait_stats",
+          "title": "Wait Stats",
+          "description": "Wait statistics summary across all monitored instances.",
+          "enabled": true,
+          "source": "",
+          "panelType": "TimeSeries",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 1,
+            "order": 3,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\r\nSELECT\r\n    h.report_time AS [Time],\r\n    'Wait Time (ms)' AS [Series],\r\n    SUM(d.wait_time_ms_delta) AS [Value]\r\nFROM dbo.sqlwatch_logger_perf_os_wait_stats d WITH (NOLOCK)\r\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\r\n    ON h.snapshot_time = d.snapshot_time\r\n    AND h.snapshot_type_id = d.snapshot_type_id\r\n    AND h.sql_instance = d.sql_instance\r\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\r\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\r\nGROUP BY h.report_time\r\nORDER BY h.report_time",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "master",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        },
+        {
+          "id": "repo.file_stats",
+          "title": "File IO Throughput",
+          "description": "Database file I/O statistics aggregated across instances.",
+          "enabled": true,
+          "source": "",
+          "panelType": "TimeSeries",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 2,
+            "order": 4,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\r\nSELECT\r\n    h.report_time AS [Time],\r\n    'Bytes Read/s' AS [Series],\r\n    SUM(CASE WHEN ISNULL(d.delta_seconds,0) > 0 THEN d.num_of_bytes_read_delta / d.delta_seconds ELSE 0 END) AS [Value]\r\nFROM dbo.sqlwatch_logger_perf_file_stats d WITH (NOLOCK)\r\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\r\n    ON h.snapshot_time = d.snapshot_time\r\n    AND h.snapshot_type_id = d.snapshot_type_id\r\n    AND h.sql_instance = d.sql_instance\r\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\r\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\r\nGROUP BY h.report_time\r\n\r\nUNION ALL\r\n\r\nSELECT\r\n    h.report_time AS [Time],\r\n    'Bytes Written/s' AS [Series],\r\n    SUM(CASE WHEN ISNULL(d.delta_seconds,0) > 0 THEN d.num_of_bytes_written_delta / d.delta_seconds ELSE 0 END) AS [Value]\r\nFROM dbo.sqlwatch_logger_perf_file_stats d WITH (NOLOCK)\r\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\r\n    ON h.snapshot_time = d.snapshot_time\r\n    AND h.snapshot_type_id = d.snapshot_type_id\r\n    AND h.sql_instance = d.sql_instance\r\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\r\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\r\nGROUP BY h.report_time\r\nORDER BY [Time]",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "master",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        },
+        {
+          "id": "repo.long_queries",
+          "title": "Long Running Queries",
+          "description": "Long-running queries detected across all monitored instances.",
+          "enabled": true,
+          "source": "",
+          "panelType": "TimeSeries",
+          "chartType": "Line",
+          "height": 250,
+          "refreshIntervalSeconds": null,
+          "layout": {
+            "column": 1,
+            "order": 5,
+            "spanColumns": false
+          },
+          "query": {
+            "source": "sqlwatch",
+            "sqlServer": "\r\nSELECT\r\n    h.report_time AS [Time],\r\n    'Long Queries' AS [Series],\r\n    COUNT(*) AS [Value]\r\nFROM dbo.sqlwatch_logger_xes_long_queries d WITH (NOLOCK)\r\nINNER JOIN dbo.sqlwatch_logger_snapshot_header h WITH (NOLOCK)\r\n    ON h.snapshot_time = d.snapshot_time\r\n    AND h.snapshot_type_id = d.snapshot_type_id\r\n    AND h.sql_instance = d.sql_instance\r\nWHERE h.report_time BETWEEN @TimeFrom AND @TimeTo\r\n    AND d.sql_instance IN (SELECT value FROM STRING_SPLIT(@SqlInstance, ','))\r\nGROUP BY h.report_time\r\nORDER BY h.report_time",
+            "sqlServerLegacy": null
+          },
+          "defaultDatabase": "master",
+          "statUnit": "",
+          "statThresholdKey": null,
+          "barGaugeThresholdKey": null,
+          "barGaugeUnitSuffix": "%",
+          "valueFormat": "",
+          "colorThresholds": [],
+          "dataGridIsClickable": false,
+          "dataGridMaxRows": 500,
+          "dataGridTopRows": 0,
+          "actionColumn": null,
+          "actionColumnMode": null,
+          "dataGridColumns": null,
+          "dataGridColumnColors": null
+        }
+      ]
+    }
+  ]
+}

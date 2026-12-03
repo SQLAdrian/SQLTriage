@@ -1,0 +1,44 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+
+@if (IsVisible)
+{
+    <div class="modal-backdrop" @onclick="Close"></div>
+    <div class="modal-dialog shortcuts-modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3><i class="fa-solid fa-keyboard"></i> Keyboard Shortcuts</h3>
+                <button class="modal-close" @onclick="Close" aria-label="Close">×</button>
+            </div>
+            <div class="modal-body">
+
+                <div class="shortcuts-section">
+                    <h4>General</h4>
+                    @* INVARIANT: this dialog lists exactly the app-wide keys MainLayout.HandleKeyDown handles,
+                       Ctrl+K, ? and Esc. DiLifetimeCensusTests drives that handler
+                       (TheAlwaysRenderedLayoutsKeyHandlerHandlesOnlyCtrlKQuestionMarkAndEsc) and keeps a
+                       tripwire over this text (Tripwire_TheShortcutSurfacesAdvertiseNoCtrlKeyButCtrlK). *@
+                    <div class="shortcut-item">
+                        <kbd>Ctrl</kbd><kbd>K</kbd>
+                        <span>Open the command palette to search the main pages and jump to one</span>
+                    </div>
+                    <div class="shortcut-item">
+                        <kbd>?</kbd>
+                        <span>Show this dialog</span>
+                    </div>
+                    <div class="shortcut-item">
+                        <kbd>Esc</kbd>
+                        <span>Close dialog</span>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private void Close() => OnClose.InvokeAsync();
+}

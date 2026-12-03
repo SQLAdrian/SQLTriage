@@ -1,0 +1,202 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using SQLTriage.Data.Services.QueryContext
+@*
+    The card for a clicked session (lane live-sessions-timeline-bubbles, step 3, 4.3; meta
+    evidence/live-sessions-timeline-2026-11-19/BRIEF-step3-live-timeline-bubbles.md with its critic rulings). Parameters only:
+    it injects no service (RbacComponentGateCensusTests.InertInteractiveComponents) and reads nothing on its own (B1). The
+    page holds every result (Full query text, plans, the Query Store trend) in memory while this card shows that session
+    (B4) and does every read: a button here only raises its EventCallback. Every word, number and time comes from
+    LiveCardText and LiveSessionHistory (invariant culture, S15); the SVG strips use classes only (no style, fill or stroke
+    attribute; colours in wwwroot/css/SessionsTimeline.css, the hatch is the lanes' one pattern). LiveLaneGeometryTests'
+    U6 tripwire reads this file.
+*@
+
+<div class="live-card" role="region" aria-label="@_shape.Title">
+    <div class="live-card-head">
+        <span class="live-card-title">@_shape.Title</span>
+        <button class="toolbar-btn" @onclick="() => OnClose.InvokeAsync()">Close</button>
+    </div>
+    @if (_shape.PinnedNote.Length > 0)
+    {
+        <p class="live-card-note">@_shape.PinnedNote</p>
+    }
+
+    <table class="live-card-table">
+        @foreach (var r in _shape.Who)
+        {
+            <tr><th>@r.Label</th><td>@r.Value</td></tr>
+        }
+    </table>
+
+    @if (_shape.NowNote.Length > 0)
+    {
+        <p class="live-card-note">@_shape.NowNote</p>
+    }
+    else
+    {
+        <table class="live-card-table">
+            @foreach (var r in _shape.Now)
+            {
+                <tr><th>@r.Label</th><td>@r.Value</td></tr>
+            }
+        </table>
+    }
+
+    @if (_shape.Statement.Length > 0)
+    {
+        <pre class="live-card-statement">@_shape.Statement</pre>
+    }
+
+    <div class="live-card-note">@_history.Summary</div>
+    <svg class="live-card-history" viewBox="@_history.ViewBox" preserveAspectRatio="none" role="img" aria-label="@_history.Summary">
+        @foreach (var c in _history.Cells)
+        {
+            <rect class="@c.Class" x="@c.X" y="0" width="@c.Width" height="40"><title>@c.Title</title></rect>
+        }
+        @foreach (var line in _history.CpuLines)
+        {
+            <polyline class="live-card-cpu" points="@line" />
+        }
+    </svg>
+
+    <div class="live-card-buttons">
+        <button class="toolbar-btn" disabled="@(!_shape.CanFullQuery || TextBusy)" @onclick="() => OnFullQuery.InvokeAsync()">Full query</button>
+        <button class="toolbar-btn" disabled="@(!_shape.CanPlan || PlanBusy)" @onclick="() => OnPlan.InvokeAsync()">Plan</button>
+        @if (_shape.FullQueryNote.Length > 0)
+        {
+            <span class="live-card-note">Full query: @_shape.FullQueryNote</span>
+        }
+        @if (_shape.PlanNote.Length > 0)
+        {
+            <span class="live-card-note">Plan: @_shape.PlanNote</span>
+        }
+    </div>
+
+    @if (_text.Cost.Length > 0)
+    {
+        <div class="live-card-note">Full query, @_text.Cost</div>
+        @if (_text.Status.Length > 0)
+        {
+            <p class="live-card-note">@_text.Status</p>
+        }
+        else
+        {
+            <pre class="live-card-text">@_text.Text</pre>
+        }
+    }
+
+    @if (_plans.Cost.Length > 0)
+    {
+        <div class="live-card-note">Plan, @_plans.Cost</div>
+        @if (_plans.Status.Length > 0)
+        {
+            <p class="live-card-note">@_plans.Status</p>
+        }
+        else
+        {
+            <div class="live-card-note">@_plans.Label</div>
+            @foreach (var p in _plans.Lines)
+            {
+                var index = p.Index;
+                <div class="live-card-plan-line"><span>@p.Text</span><button class="toolbar-btn" @onclick="() => OnViewPlan.InvokeAsync(index)">View</button></div>
+            }
+            @* T3-R8 (K14): the idle holder's list reached the read's TOP (20), so it may not be the whole batch. *@
+            @if (_plans.CapNote.Length > 0)
+            {
+                <div class="live-card-note">@_plans.CapNote</div>
+            }
+        }
+    }
+
+    <h5>@_trend.Heading</h5>
+    @foreach (var n in _trend.Notes)
+    {
+        <p class="live-card-note">@n</p>
+    }
+    @if (_trend.HasStrips)
+    {
+        <div class="live-card-note">@_trend.RunsLabel; @_trend.DurationLabel</div>
+        <svg class="live-card-strip" viewBox="@_trend.ViewBox" preserveAspectRatio="none" role="img" aria-label="@QueryContextText.SectionTrend">
+            @* Card render ruling D1 (row Q17r): the plan-change marks draw FIRST, so every bar sits over its mark. *@
+            @foreach (var m in _trend.Marks)
+            {
+                <line class="live-card-planmark" x1="@m.X" y1="0" x2="@m.X" y2="70"><title>@m.Title</title></line>
+            }
+            @foreach (var b in _trend.Runs)
+            {
+                <rect class="live-card-bar" x="@b.X" y="@b.Y" width="@b.Width" height="@b.Height"><title>@b.Title</title></rect>
+            }
+            @foreach (var b in _trend.Durations)
+            {
+                <rect class="live-card-bar" x="@b.X" y="@b.Y" width="@b.Width" height="@b.Height"><title>@b.Title</title></rect>
+            }
+        </svg>
+        <p class="live-card-note">@_trend.PlanNote</p>
+    }
+    @if (_trend.ReadCost.Length > 0)
+    {
+        <div class="live-card-note">Query Store, @_trend.ReadCost</div>
+    }
+    @if (_trend.ShowLookUp)
+    {
+        <button class="toolbar-btn" disabled="@TrendReading" @onclick="() => OnLookUpStatement.InvokeAsync()">@LiveCardText.LookUpThisStatement</button>
+    }
+</div>
+
+@code {
+    /// <summary>The sample on show (the page's Shown). Read only (B6).</summary>
+    [Parameter] public LiveSample? Sample { get; set; }
+    /// <summary>The server's ring (memory), for the session's last 15 minutes.</summary>
+    [Parameter] public IReadOnlyList<LiveSample> Ring { get; set; } = Array.Empty<LiveSample>();
+    /// <summary>The selected session.</summary>
+    [Parameter, EditorRequired] public LiveSessionKey Selected { get; set; } = default!;
+    /// <summary>The statement's cached text from the sampler's memory (LiveSessionSampler.GetText), or null.</summary>
+    [Parameter] public string? StatementText { get; set; }
+    /// <summary>The cursor is pinned.</summary>
+    [Parameter] public bool Pinned { get; set; }
+    /// <summary>The last Full query result for this session, held by the page.</summary>
+    [Parameter] public LiveCardResult? TextResult { get; set; }
+    /// <summary>The last Plan result for this session, held by the page.</summary>
+    [Parameter] public LiveCardResult? PlanResult { get; set; }
+    /// <summary>The Plan result came from the idle holder's last batch (mode 2).</summary>
+    [Parameter] public bool PlanIdle { get; set; }
+    [Parameter] public bool TextBusy { get; set; }
+    [Parameter] public bool PlanBusy { get; set; }
+    /// <summary>The one Query Store read of this card opening, or null.</summary>
+    [Parameter] public QueryStoreTrendResult? Trend { get; set; }
+    [Parameter] public int TrendDbId { get; set; }
+    [Parameter] public string TrendHash { get; set; } = "";
+    [Parameter] public double? TrendElapsedMs { get; set; }
+    [Parameter] public bool TrendReading { get; set; }
+    /// <summary>F4: the statement the trend was read for, when the session's statement changed since or it has none now; null otherwise. Heads the strip only; the button follows ShowLookUp.</summary>
+    [Parameter] public string? EarlierHash { get; set; }
+    /// <summary>Gate round 1 ruling R2 (row Q7r-b): no read was made because the session ran no statement when the card opened, and it runs one now.</summary>
+    [Parameter] public bool LookUpAfterNoStatement { get; set; }
+    /// <summary>Gate round 2 ruling N2 (rows Q7r-c, Q7r-d): the page's one bool for the look-up button, true only when a press would read.</summary>
+    [Parameter] public bool ShowLookUp { get; set; }
+
+    [Parameter] public EventCallback OnFullQuery { get; set; }
+    [Parameter] public EventCallback OnPlan { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<int> OnViewPlan { get; set; }
+    [Parameter] public EventCallback OnLookUpStatement { get; set; }
+
+    private LiveCardShape _shape = default!;
+    private LiveSessionHistoryShape _history = default!;
+    private LiveCardReadShape _text = default!;
+    private LiveCardPlansShape _plans = default!;
+    private LiveCardTrendShape _trend = default!;
+
+    protected override void OnParametersSet()
+    {
+        _shape = LiveCardText.Build(Sample, Ring, Selected, StatementText, Pinned);
+        // Card render ruling D2 (row H3): the history stops at the sample on show, so a pinned card does not follow the live ring.
+        _history = LiveSessionHistory.Of(Ring, Selected, Sample?.ServerUtc);
+        _text = LiveCardText.TextResult(TextResult);
+        _plans = LiveCardText.PlanResult(PlanResult, PlanIdle);
+        // Gate round 1 ruling R5: the trend's hours in the server's time, by the newest sample's offset (as the page's marks, O5).
+        var newest = Ring.Count > 0 ? Ring[^1] : null;
+        TimeSpan? offset = newest?.ServerUtc is { } su && newest.ServerLocal is { } sl ? sl - su : null;
+        _trend = LiveCardText.Trend(Trend, TrendDbId, TrendHash, TrendElapsedMs, TrendReading, EarlierHash, LookUpAfterNoStatement, offset, ShowLookUp);
+    }
+}

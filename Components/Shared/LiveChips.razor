@@ -1,0 +1,55 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@*
+    The live timeline's chip strip (lane live-timeline-chips-4b, step 4b, section 4.4; meta
+    evidence/live-sessions-timeline-2026-11-19/BRIEF-step4b-live-timeline-chips.md with its critic, small-build and small-gate
+    rulings). Parameters only: it injects no service. It reads nothing but the sample on show (the per-tick chips), the ring at
+    the tiles' shown time (the slow chips, C3-H3) and the two rule sets the page gives it (C2: no server read). A click on an
+    IDLE or a MAINT chip only raises OnSelect with the session's key built from Sample.Rows[RowIndex], as a bubble does; the
+    page selects it from memory (RbacComponentGateCensusTests.InertInteractiveComponents). Every string and class comes from
+    LiveChipLayout (pure, invariant culture, LiveChipLayoutTests and LiveLaneGeometryTests.X7_*). Classes only: the colours are
+    in wwwroot/css/SessionsTimeline.css (LiveLaneGeometryTests.U6_* reads this file too). With no chip and no muted entry the
+    strip draws nothing at all.
+*@
+
+@if (_strip.Chips.Count > 0 || _strip.Notes.Count > 0)
+{
+    <div class="live-chips">
+        @foreach (var c in _strip.Chips)
+        {
+            var rowIndex = c.RowIndex;
+            @* The level word for a screen reader (the border colour is the eye's only cue): LiveChipView.SpokenLevel, app.css's visually-hidden. *@
+            if (c.Clickable)
+            {
+                <button class="@c.Class" @key="c.Key" @onclick="() => OnChipClick(rowIndex)"><span class="visually-hidden">@c.SpokenLevel</span>@c.Text</button>
+            }
+            else
+            {
+                <span class="@c.Class" @key="c.Key"><span class="visually-hidden">@c.SpokenLevel</span>@c.Text</span>
+            }
+        }
+        @foreach (var n in _strip.Notes)
+        {
+            <span class="live-chip-gap">@n</span>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public SQLTriage.Data.Models.LiveSample? Sample { get; set; }
+    [Parameter] public IReadOnlyList<SQLTriage.Data.Models.LiveSample> Ring { get; set; } = Array.Empty<SQLTriage.Data.Models.LiveSample>();
+    [Parameter] public DateTime? ShownUtc { get; set; }
+    [Parameter] public LiveTileRules TileRules { get; set; } = LiveTileRules.None;
+    [Parameter] public LiveChipRules ChipRules { get; set; } = LiveChipRules.None;
+    [Parameter] public EventCallback<SQLTriage.Data.Models.LiveSessionKey> OnSelect { get; set; }
+
+    private LiveChipStrip _strip = LiveChipStrip.Empty;
+
+    protected override void OnParametersSet() => _strip = LiveChipLayout.Build(Sample, Ring, ShownUtc, ChipRules, TileRules);
+
+    private Task OnChipClick(int rowIndex)
+    {
+        if (Sample == null || rowIndex < 0 || rowIndex >= Sample.Rows.Count) return Task.CompletedTask;
+        var row = Sample.Rows[rowIndex];
+        return OnSelect.InvokeAsync(new SQLTriage.Data.Models.LiveSessionKey(row.Session.SessionId, row.Session.LoginTime));
+    }
+}

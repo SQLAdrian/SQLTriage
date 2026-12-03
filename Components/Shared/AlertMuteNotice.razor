@@ -1,0 +1,123 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using SQLTriage.Data
+@inject ToastService ToastService
+@implements IDisposable
+
+@* The flood-mute disclosure (pages-r1-07). It used to be a fixed toast at the top right of the
+   window, where it sat over page toolbars for the whole five minutes and could not be hidden
+   (Adrian, 2026-10-12, App Metrics page). It now renders in MainLayout.RenderPageNotices, in normal
+   flow, so it pushes the page down instead of covering it.
+
+   HIDE IS LOCAL TO THIS WINDOW, deliberately. A close button wired to the toast service's un-mute method shipped
+   for one gate round in 2026-08 and was removed: ToastService was a singleton then and this component is in
+   the always-rendered shell, so that button cleared the mute and zeroed the withheld count for every
+   open circuit, from every route (lane9-01, RbacShellBoundaryCensusTests). ToastService is per circuit since
+   2026-10-27 (lane toast-broadcast-to-every-circuit), so the mute itself is now this circuit's, but Hide stays a
+   field of this component: the notice may be hidden without releasing the mute. Hide writes only
+   _hiddenFor, a field of this component. The mute, the count and every other window are untouched.
+
+   Hide collapses the notice to a small chip that still states the withheld count. It is keyed to
+   the flood (MutedUntil is set once per flood, by MuteFor), so the full notice does not come back
+   for the same flood and does come back for the next one. Guard: AlertMuteNoticeTests. *@
+@if (ToastService.IsMuted)
+{
+    @if (HiddenForThisFlood())
+    {
+        <div class="alert-mute-chip-row">
+            <button type="button" class="alert-mute-chip" @onclick="() => _hiddenFor = null"
+                    title="Show the alert-flood notice again">
+                <i class="fa-solid fa-bell-slash"></i>
+                <span>Alert toasts muted: @WithheldShort()</span>
+            </button>
+        </div>
+    }
+    else
+    {
+        <div class="page-notice-bar page-notice-bar--alert-mute" role="status">
+            <i class="fa-solid fa-bell-slash"></i>
+            <span><strong>Alert toasts muted.</strong> @MuteBadgeMessage()</span>
+            @if (BuildModules.Operations)
+            {
+                <a href="@RouteConstants.Alerts" class="page-notice-bar-link">Open Alerts</a>
+            }
+            <button type="button" class="page-notice-bar-dismiss" @onclick="() => _hiddenFor = ToastService.MutedUntil"
+                    title="Hide this notice until the next alert flood">&#x2715;</button>
+        </div>
+    }
+}
+
+@code {
+    // The flood this window hid the notice for, identified by its MutedUntil. Null = not hidden.
+    private DateTime? _hiddenFor;
+
+    // Same flood = MutedUntil within a minute of the hidden one. Two windows can both detect one flood and call
+    // MuteFor milliseconds apart (gate note N3); a NEW flood can only start after the 5-minute mute has lapsed.
+    private bool HiddenForThisFlood() =>
+        _hiddenFor is DateTime h && (ToastService.MutedUntil - h).Duration() < TimeSpan.FromMinutes(1);
+
+    // The flood whose lapse this component has already scheduled a repaint for.
+    private DateTime _expiryScheduledFor = DateTime.MinValue;
+
+    private string WithheldShort()
+    {
+        var suppressed = ToastService.SuppressedAlertCount;
+        return suppressed == 1 ? "1 alert withheld" : $"{suppressed} alerts withheld";
+    }
+
+    /// <summary>
+    /// The notice's text. Names how many alerts the mute has actually swallowed, so the operator
+    /// can see the size of what they are not being shown rather than only that something is off.
+    ///
+    /// <para>Read at render time, which is why <see cref="ToastService.MuteStateChanged"/> exists.
+    /// A suppressed alert returns from <c>ToastService.Show</c> BEFORE <c>OnShow</c> is raised, so
+    /// nothing re-rendered while the flood was being dropped: the badge painted "No alerts have been
+    /// withheld yet." for the whole five minutes it was withholding them. The service announces
+    /// every count change and this component repaints on it.</para>
+    /// </summary>
+    private string MuteBadgeMessage()
+    {
+        var remaining = ToastService.MutedUntil - DateTime.UtcNow;
+        var mins = Math.Max(0, (int)Math.Ceiling(remaining.TotalMinutes));
+        var suppressed = ToastService.SuppressedAlertCount;
+
+        var withheld = suppressed == 0
+            ? "No alerts have been withheld yet."
+            : suppressed == 1
+                ? "1 alert has been withheld so far."
+                : $"{suppressed} alerts have been withheld so far.";
+
+        return $"An alert flood paused alert toasts, criticals included, for about {mins} more "
+             + $"minute(s). {withheld} Alerts keep firing: see the Alerts page and any configured "
+             + "email or Teams notifications.";
+    }
+
+    protected override void OnInitialized()
+    {
+        ToastService.MuteStateChanged += OnMuteStateChanged;
+        ScheduleMuteExpiryRender();
+    }
+
+    /// <summary>
+    /// Repaints whenever the service's mute state or withheld count moves, and makes sure this
+    /// window repaints the notice away when the mute lapses. Every window schedules its own lapse
+    /// repaint: the flood is detected in one circuit, but the notice shows in all of them.
+    /// </summary>
+    private void OnMuteStateChanged() => _ = InvokeAsync(() =>
+    {
+        ScheduleMuteExpiryRender();
+        StateHasChanged();
+    });
+
+    private void ScheduleMuteExpiryRender()
+    {
+        var until = ToastService.MutedUntil;
+        var delay = until - DateTime.UtcNow;
+        if (delay <= TimeSpan.Zero || until == _expiryScheduledFor) return;
+        _expiryScheduledFor = until;
+
+        _ = Task.Delay(delay + TimeSpan.FromSeconds(1))
+            .ContinueWith(_ => InvokeAsync(StateHasChanged));
+    }
+
+    public void Dispose() => ToastService.MuteStateChanged -= OnMuteStateChanged;
+}

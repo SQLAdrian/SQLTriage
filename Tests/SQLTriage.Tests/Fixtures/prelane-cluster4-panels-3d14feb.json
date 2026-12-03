@@ -1,0 +1,210 @@
+{
+  "_comment": "The five pre-fix panel bodies of sweep 2's caption set (C23 correlation/queryperf.wait_stats, NEW-wp1-plancache correlation/queryperf.plan_cache, C24 memory/pmemory.memory_stats), captured VERBATIM from Config/dashboard-config.json by reading the blob out of git, never hand-copied: the migrator matches on an exact canonical form and silently skips a near-miss. Two generations, each an installed config the migrator can be run over. 60e18cb is what every tagged release from v0.85.3 to v0.98.0-build3899 shipped: wait_stats read at 60e18cb (canonically equal to 6ab1957~1, the commit before its shipped fix), plan_cache and memory_stats read at 3d14feb, the lane's base, where both were unchanged since 60e18cb. 8f3b30f is v0.85.2-build1046, read at 8f3b30f; it has no memory_stats because that release filed the panel under dashboard pmemory_analysis. Grouped under the dashboard ids the migrator itself derives. Each panel keeps its enabled toggle so the re-base tests can prove the operator's toggle survives a repair.",
+  "generations": {
+    "60e18cb": {
+      "dashboards": [
+        {
+          "id": "correlation",
+          "panels": [
+            {
+              "id": "queryperf.wait_stats",
+              "title": "Query Wait Statistics (Top 10)",
+              "description": "Real-time wait statistics — identify what queries are waiting on (I/O, CPU, locks, etc.).",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 280,
+              "refreshIntervalSeconds": 10,
+              "layout": {
+                "column": 0,
+                "order": 9,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT TOP 10\n    wait_type AS [Wait Type],\n    waiting_tasks_count AS [Waiting Tasks],\n    CAST(wait_time_ms / 1000.0 AS DECIMAL(14,2)) AS [Total Wait (s)],\n    CAST(signal_wait_time_ms / 1000.0 AS DECIMAL(14,2)) AS [Signal Wait (s)],\n    CAST((wait_time_ms - signal_wait_time_ms) / 1000.0 AS DECIMAL(14,2)) AS [Resource Wait (s)],\n    CAST(wait_time_ms * 1.0 / NULLIF(waiting_tasks_count,0) AS DECIMAL(10,2)) AS [Avg Wait ms]\nFROM sys.dm_os_wait_stats\nWHERE wait_type NOT IN (\n  'SLEEP_TASK','BROKER_TO_FLUSH','BROKER_TASK_STOP','CLR_AUTO_EVENT',\n  'DISPATCHER_QUEUE_SEMAPHORE','FT_IFTS_SCHEDULER_IDLE_WAIT',\n  'HADR_WORK_QUEUE','ONDEMAND_TASK_QUEUE','REQUEST_FOR_DEADLOCK_SEARCH',\n  'RESOURCE_QUEUE','SERVER_IDLE_CHECK','SLEEP_DBSTARTUP','SLEEP_DBRECOVER',\n  'SLEEP_MASTERDBREADY','SLEEP_MASTERMDREADY','SLEEP_MASTERUPGRADED',\n  'SLEEP_MSDBSTARTUP','SLEEP_TEMPDBSTARTUP','SNI_HTTP_ACCEPT',\n  'SP_SERVER_DIAGNOSTICS_SLEEP','SQLTRACE_BUFFER_FLUSH','WAITFOR',\n  'XE_DISPATCHER_WAIT','XE_TIMER_EVENT','BROKER_EVENTHANDLER',\n  'CHECKPOINT_QUEUE','SQLTRACE_INCREMENTAL_FLUSH_SLEEP'\n)\n  AND wait_time_ms > 0\nORDER BY wait_time_ms DESC",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 10,
+              "dataGridTopRows": 10,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            },
+            {
+              "id": "queryperf.plan_cache",
+              "title": "Plan Cache Statistics",
+              "description": "Real-time plan cache metrics — compiled plan counts, memory usage, and use frequency by plan type.",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 200,
+              "refreshIntervalSeconds": 10,
+              "layout": {
+                "column": 2,
+                "order": 8,
+                "spanColumns": false
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT\n    GETDATE() AS [Time],\n    objtype AS [Series],\n    COUNT(*) AS [Cached Plans],\n    CAST(SUM(CAST(size_in_bytes AS BIGINT)) / 1048576.0 AS DECIMAL(10,1)) AS [Size MB],\n    SUM(usecounts) AS [Use Count]\nFROM sys.dm_exec_cached_plans WITH (NOLOCK)\nGROUP BY objtype\nORDER BY COUNT(*) DESC",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 500,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            }
+          ]
+        },
+        {
+          "id": "memory",
+          "panels": [
+            {
+              "id": "pmemory.memory_stats",
+              "title": "Memory Statistics",
+              "description": "Comprehensive memory statistics including total, available, and committed memory from sys.dm_os_sys_memory.",
+              "enabled": true,
+              "source": "",
+              "panelType": "TimeSeries",
+              "chartType": "Line",
+              "height": 300,
+              "refreshIntervalSeconds": 120,
+              "layout": {
+                "column": 1,
+                "order": 0,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "sqlwatch",
+                "sqlServer": "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SELECT ms.collection_time AS [Time], 'Buffer Pool MB' AS [Series], ms.buffer_pool_mb AS [Value] FROM collect.memory_stats AS ms WHERE ms.collection_time >= DATEADD(HOUR, -24, SYSDATETIME()) UNION ALL SELECT ms.collection_time, 'Plan Cache MB', ms.plan_cache_mb FROM collect.memory_stats AS ms WHERE ms.collection_time >= DATEADD(HOUR, -24, SYSDATETIME()) UNION ALL SELECT ms.collection_time, 'Other Memory MB', ms.other_memory_mb FROM collect.memory_stats AS ms WHERE ms.collection_time >= DATEADD(HOUR, -24, SYSDATETIME()) ORDER BY [Time]",
+                "sqlServerLegacy": null
+              },
+              "defaultDatabase": "master",
+              "statUnit": "MB",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 500,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            }
+          ]
+        }
+      ]
+    },
+    "8f3b30f": {
+      "dashboards": [
+        {
+          "id": "correlation",
+          "panels": [
+            {
+              "id": "queryperf.wait_stats",
+              "title": "Query Wait Statistics (Top 10)",
+              "description": "Real-time wait statistics — identify what queries are waiting on (I/O, CPU, locks, etc.).",
+              "enabled": true,
+              "source": "",
+              "panelType": "DataGrid",
+              "chartType": "Line",
+              "height": 280,
+              "refreshIntervalSeconds": 10,
+              "layout": {
+                "column": 0,
+                "order": 9,
+                "spanColumns": true
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT TOP 10\n    wait_type AS [Wait Type],\n    waiting_tasks_count AS [Waiting Tasks],\n    wait_time_ms / 1000.0 AS [Total Wait (s)],\n    signal_wait_time_ms / 1000.0 AS [Signal Wait (s)],\n    wait_stats_in_row AS [In Row Waiters]\nFROM sys.dm_os_wait_stats\nWHERE wait_type NOT IN ('BROKER_EVENTFIRE_TRIGGERED','BROKER_RECEIVE_WAITFOR','BROKER_TASK_STOP','CLR_WORKER_IDLE','DISK_IO_COMPLETION','FCB_RESTART','FCB_RETRY','ONLINE_TASK_TIMEOUT','SLEEP_TASK','SOS_SCHEDULER_YIELD','VXBRM_DISPATCHER_CONNECT_OOB','VEKTOR_DISPATCHER_CONNECT_OOB')\nORDER BY wait_time_ms DESC"
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 10,
+              "dataGridTopRows": 10,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": [
+                {
+                  "column": "Total Wait (s)",
+                  "mode": "lower-is-better",
+                  "minColor": "#00C853",
+                  "maxColor": "#FF1744",
+                  "matchValue": null,
+                  "matchColor": null
+                }
+              ]
+            },
+            {
+              "id": "queryperf.plan_cache",
+              "title": "Plan Cache Statistics",
+              "description": "Real-time plan cache metrics — monitor compiled plans, memory usage, and cache efficiency.",
+              "enabled": true,
+              "source": "",
+              "panelType": "TimeSeries",
+              "chartType": "Line",
+              "height": 200,
+              "refreshIntervalSeconds": 10,
+              "layout": {
+                "column": 2,
+                "order": 8,
+                "spanColumns": false
+              },
+              "query": {
+                "source": "",
+                "sqlServer": "SELECT\n    h.report_time AS [Time],\n    'Cached Plans' AS [Series],\n    COUNT(*) AS [Value]\nFROM sys.dm_exec_cached_plans cp WITH (NOLOCK)\nINNER JOIN sys.dm_os_performance_counters pc WITH (NOLOCK)\n    ON pc.instance_id = cp.plan_handle\nWHERE pc.counter_name IN ('Cache Entries','Memory Usage (KB)')\nGROUP BY h.report_time, pc.counter_name\nORDER BY [Time]"
+              },
+              "defaultDatabase": "master",
+              "statUnit": "",
+              "statThresholdKey": null,
+              "barGaugeThresholdKey": null,
+              "barGaugeUnitSuffix": "",
+              "valueFormat": "N0",
+              "colorThresholds": [],
+              "dataGridIsClickable": false,
+              "dataGridMaxRows": 500,
+              "dataGridTopRows": 0,
+              "actionColumn": null,
+              "actionColumnMode": null,
+              "dataGridColumns": null,
+              "dataGridColumnColors": null
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,202 @@
+/* Styles extracted to wwwroot/css/Alerts.css 2026-05-11 (CLAUDE.md convention). */
+.table-input-select,
+.table-input-number {
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    font-size: 11px;
+    padding: 3px 6px;
+    color: var(--text);
+    font-family: inherit;
+    transition: border 0.1s;
+}
+
+.table-input-select:hover,
+.table-input-number:hover {
+    border-color: var(--accent);
+}
+
+.table-input-select:focus,
+.table-input-number:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(52, 209, 122, 0.15);
+}
+
+.table-input-select {
+    padding: 2px 4px;
+    min-height: 22px;
+}
+
+.table-input-number {
+    min-height: 22px;
+    box-sizing: border-box;
+}
+
+.table-input-number::placeholder {
+    color: var(--text-muted);
+    opacity: 0.5;
+}
+
+.results-table td input,
+.results-table td select {
+    margin: 0;
+}
+
+.alert-tab {
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    padding: 8px 16px;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    font-size: 14px;
+    transition: all 0.2s;
+}
+.alert-tab:hover { color: var(--text-primary); }
+.alert-tab.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+}
+.alert-badge {
+    background: var(--red);
+    color: #fff;
+    border-radius: 10px;
+    padding: 1px 6px;
+    font-size: 11px;
+    margin-left: 4px;
+}
+.alert-filter-btn {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    padding: 4px 10px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 12px;
+    transition: all 0.2s;
+}
+.alert-filter-btn:hover { border-color: var(--accent); color: var(--text-primary); }
+.alert-filter-btn.active {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+}
+.toggle-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    font-size: 13px;
+}
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+}
+.modal-dialog {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 24px;
+    width: 90%;
+    max-height: 80vh;
+    overflow-y: auto;
+}
+
+/* Pager under the Active Alerts table (sweep 2, G-C10). Before it existed, every alert past
+   the first page of 20 was unreachable. */
+.alerts-pager {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+}
+.alerts-pager-info {
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+/* The notice both alert editors show over a query that a built-in handler never runs
+   (sweep 2, C4-CLASS): the Pages/Alerts.razor edit modal and the Pages/CheckValidator.razor
+   query modal. Global on purpose, because app.css imports this sheet for every page. */
+.routed-query-notice {
+    font-size: 11px;
+    color: var(--orange);
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 6px 8px;
+    margin-bottom: 6px;
+}
+.routed-query-notice i {
+    margin-right: 4px;
+}
+/* The daily-summary opt-out tick in the alert editor (lane alert-routing-wiring, 2026-09-25):
+   the same layout its sibling checkboxes carry inline, as a class so the page gains no inline style. */
+.alert-summary-optout {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+}
+.alert-summary-optout input[type="checkbox"] {
+    width: auto;
+}
+/* The level hint in the alert editor (lane service-first-U2, L1 Q-c, 2026-09-29): the muted 10px its
+   sibling hints carry inline, as a class so the page gains no inline style (UiDebtRatchetTests). */
+.alert-level-hint {
+    color: var(--text-muted);
+    font-size: 10px;
+}
+.routed-query-locked {
+    opacity: 0.75;
+    cursor: not-allowed;
+}
+/* What a routed error_log_scan alert actually runs (lane bundle-alert-windows, 2026-10-26): the label and the
+   read-only box under the routed-query notice, on Pages/Alerts.razor and Pages/CheckValidator.razor. Classes, so
+   neither page gains an inline style (UiDebtRatchetTests). */
+.routed-query-executed-label {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 6px;
+}
+.routed-query-executed-text {
+    font-family: monospace;
+    font-size: 11px;
+    width: 100%;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 8px;
+    resize: vertical;
+}
+/* Lane service-first-U3: the two notification toggles, the cause opt-in and the "cause, not sent" marker. */
+.settings-field-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.cause-not-sent-badge {
+    font-size: 10px;
+    margin-left: 6px;
+}
+.cause-optin-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+}
+.cause-optin-label input {
+    width: auto;
+}
+/* lane alert-cadence-tiers (2026-10-15): the read-only cadence tier shown beside an alert's frequency; empty for an alert with no tier. */
+.alert-tier-name:not(:empty) { margin-left: 6px; font-size: 11px; color: var(--text-muted); }
+/* lane antigravity-waves-1-7-land (W2R2 tail 2): the "showing the newest N rows" line above the alert history. Was an inline style; moved here for UiDebtRatchetTests. */
+p.alert-history-cap-note { color: var(--text-muted); font-size: 12px; }

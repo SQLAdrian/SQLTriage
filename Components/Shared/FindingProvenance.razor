@@ -1,0 +1,47 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using SQLTriage.Data.Models
+@using SQLTriage.Data.Services
+
+@* Lane service-first-U5a (CX6). Where a SQLTriage finding comes from, free in every edition: why it matters,
+   its sources and the framework controls it maps to. Each section renders only when it has data.
+   Guard: FindingProvenanceRenderTests. *@
+@if (!string.IsNullOrWhiteSpace(BusinessImpact))
+{
+    <div class="detail-section">
+        <strong>Why it matters:</strong>
+        <div class="markdown-content">@((MarkupString)SafeMarkdown.ToHtml(BusinessImpact))</div>
+    </div>
+}
+@if (Check?.Sources is { Count: > 0 } sources)
+{
+    <div class="detail-section">
+        <strong>Source:</strong>
+        <ul class="finding-sources">
+            @foreach (var s in sources.Where(s => !string.IsNullOrWhiteSpace(s)))
+            {
+                @if (Uri.TryCreate(s, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp))
+                {
+                    <li><a href="@u.AbsoluteUri" target="_blank" rel="noopener">@s</a></li>
+                }
+                else
+                {
+                    <li>@s</li>
+                }
+            }
+        </ul>
+    </div>
+}
+@if (Maps is { Count: > 0 } maps)
+{
+    <div class="detail-section">
+        <strong>Maps to:</strong>
+        <span class="finding-maps">@string.Join(", ", maps.Take(MaxMaps).Select(m => $"{m.Framework} {m.ControlId}"))@(maps.Count > MaxMaps ? $" and {maps.Count - MaxMaps} more" : "")</span>
+    </div>
+}
+
+@code {
+    private const int MaxMaps = 12;
+    [Parameter] public SqlCheck? Check { get; set; }
+    [Parameter] public IReadOnlyList<SQLTriage.Data.Parser.FrameworkMapping>? Maps { get; set; }
+    [Parameter] public string? BusinessImpact { get; set; }
+}

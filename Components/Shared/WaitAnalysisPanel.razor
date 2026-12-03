@@ -1,0 +1,172 @@
+@* In the name of God, the Merciful, the Compassionate *@
+@* The livewaits.verdict panel (panelType WaitAnalysis, lane live-wait-stats). It judges nothing itself:
+   WaitAnalyzer does all of that from WaitThresholds.Rows; this only lays the result out. Plain short sentences,
+   no "but", no em-dashes (dev/VOICE_GUIDE.md). *@
+@using System.Data
+@using System.Globalization
+@using SQLTriage.Data.Services.WaitAnalysis
+
+<div class="wait-analysis">
+    <h3 class="wait-analysis-title">@Panel.Title</h3>
+    @if (_result == null)
+    {
+        <p class="wait-analysis-empty">@(string.IsNullOrEmpty(ErrorMessage) ? "No wait data yet." : ErrorMessage)</p>
+    }
+    else
+    {
+        <p class="wait-analysis-headline"><strong>@_result.Headline</strong></p>
+        <p class="wait-analysis-source">@_sourceLine</p>
+        @if (!string.IsNullOrEmpty(WaitWindowNote))
+        {
+            <p class="wait-analysis-compacted">@WaitWindowNote</p>
+        }
+        @if (_showCompactedNote)
+        {
+            <p class="wait-analysis-compacted">@CompactedNote</p>
+        }
+
+        <table class="wait-analysis-families table table-sm">
+            <thead>
+                <tr><th>Family</th><th>Status</th><th>Measured</th><th>Threshold</th><th>Source</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var f in _result.Families)
+                {
+                    <tr class="wait-family wait-level-@f.Level.ToString().ToLowerInvariant()">
+                        <td>@f.Family</td>
+                        <td class="@StatusClass(f.Level)">@f.Status</td>
+                        <td>@f.Measured</td>
+                        <td>@f.Threshold</td>
+                        <td>@f.Source @if (f.SourceRef.StartsWith("http", StringComparison.OrdinalIgnoreCase)) {<a href="@FirstUrl(f.SourceRef)" target="_blank" rel="noopener"> (link)</a>} else {<span class="wait-source-ref"> (@f.SourceRef)</span>}</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+
+        <table class="wait-analysis-waits table table-sm">
+            <thead>
+                <tr><th>Wait type</th><th>Wait s per core per minute</th><th>Avg ms per wait</th><th>Waits</th><th>% of wait time</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var w in _result.Waits.Take(MaxWaitRows))
+                {
+                    <tr class="wait-row">
+                        <td><code>@w.WaitType</code></td>
+                        <td>@F(w.SecondsPerCorePerMinute, 3)</td>
+                        <td>@(w.AvgMs.HasValue ? F(w.AvgMs.Value, 2) : "")</td>
+                        <td>@w.Waits.ToString("N0", CultureInfo.InvariantCulture)</td>
+                        <td>@F(w.PercentOfWaiting, 1)</td>
+                    </tr>
+                    <tr class="wait-note-row">
+                        <td colspan="5">
+                            <details>
+                                <summary>@(w.Note == null ? WaitNotes.NoNoteText : "What it means")</summary>
+                                @if (w.Note == null)
+                                {
+                                    <p><a href="@w.LibraryUrl" target="_blank" rel="noopener">SQLskills waits library: @w.WaitType</a></p>
+                                }
+                                else
+                                {
+                                    <p><strong>What it means:</strong> @w.Note.Meaning</p>
+                                    <p><strong>When it is a problem:</strong> @w.Note.ProblemWhen</p>
+                                    <p><strong>What to check:</strong> @w.Note.CheckNext</p>
+                                    <p>
+                                        <strong>Sources:</strong>
+                                        @foreach (var s in w.Note.Sources)
+                                        {
+                                            <a class="wait-source-link" href="@s.Url" target="_blank" rel="noopener">@s.Title</a>
+                                        }
+                                    </p>
+                                    @if (!string.IsNullOrEmpty(w.Note.CorpusCheckId))
+                                    {
+                                        <p class="wait-corpus">@(w.Note.CorpusRelation == "Tested by" ? "Tested by corpus check" : "Related check:") <code>@w.Note.CorpusCheckId</code></p>
+                                    }
+                                }
+                            </details>
+                        </td>
+                    </tr>
+                }
+                <tr class="wait-total"><td><strong>TOTAL</strong></td><td>@F(_result.Total.SecondsPerCorePerMinute, 3)</td><td>@(_result.Total.AvgMs.HasValue ? F(_result.Total.AvgMs.Value, 2) : "")</td><td>@_result.Total.Waits.ToString("N0", CultureInfo.InvariantCulture)</td><td>@F(_result.Total.PercentOfWaiting, 1)</td></tr>
+            </tbody>
+        </table>
+        @if (_result.Waits.Count > MaxWaitRows)
+        {
+            <p class="wait-analysis-more">Showing the @MaxWaitRows largest of @_result.Waits.Count.ToString("N0", CultureInfo.InvariantCulture) waits. The TOTAL row counts all of them.</p>
+        }
+    }
+    @if (!string.IsNullOrEmpty(Panel.Description))
+    {
+        <div class="panel-description">@Panel.Description</div>
+    }
+</div>
+
+@code {
+    [Parameter] public SQLTriage.Data.Models.PanelDefinition Panel { get; set; } = new();
+    /// <summary>The panel SQL's since-restart rows; also the only source of the core count (brief C3).</summary>
+    [Parameter] public DataTable? GridData { get; set; }
+    [Parameter] public string? ErrorMessage { get; set; }
+    /// <summary>Window sums from WaitStatsHistoryService.GetWindowTotals; null when none cover the window.</summary>
+    [Parameter] public WaitWindowTotals? WaitWindow { get; set; }
+    /// <summary>True once the dashboard has tried the window read, so a null WaitWindow means "no window data".</summary>
+    [Parameter] public bool WaitWindowRead { get; set; }
+    /// <summary>INV-H2 note shown when the wait-history window read failed.</summary>
+    [Parameter] public string? WaitWindowNote { get; set; }
+
+    /// <summary>The per-wait table shows the largest waits only; a busy 2025 instance has about 160 non-idle types
+    /// (orchestrator page render, lane live-wait-stats). The TOTAL row and every family row still use all of them.</summary>
+    public const int MaxWaitRows = 20;
+
+    /// <summary>I5/F19 (lane wait-history-five-minute-sums): shown once when the window read a compacted 5-minute row
+    /// (WaitWindowTotals.HasCompacted), where a missing wait type could be read as "no waits". Tests: WaitVerdictPanelTests.</summary>
+    public const string CompactedNote = "Older than about four hours, waits under 10 ms in a 5-minute period are not kept.";
+
+    private WaitAnalysisResult? _result;
+    private string _sourceLine = "";
+    private bool _showCompactedNote;
+
+    protected override void OnParametersSet()
+    {
+        _result = null;
+        _sourceLine = "";
+        _showCompactedNote = false;
+        var since = WaitAnalyzer.ReadSinceRestart(GridData);
+        if (since == null) return;
+        if (WaitWindow != null)
+        {
+            _result = WaitAnalyzer.Analyze(WaitWindow.Waits, since.Cores, WaitWindow.Minutes, WaitSourceKind.Window);
+            _sourceLine = SourceLine(_result, WaitWindowRead);
+            _showCompactedNote = WaitWindow.HasCompacted;
+        }
+        else
+        {
+            _result = WaitAnalyzer.Analyze(since.Waits, since.Cores, since.UptimeMinutes, WaitSourceKind.SinceRestart);
+            _sourceLine = SourceLine(_result, WaitWindowRead);
+        }
+    }
+
+    /// <summary>The line naming the data source (brief INV-5). Public so the tests read the same words.</summary>
+    public static string SourceLine(WaitAnalysisResult r, bool windowRead)
+    {
+        if (r.Source == WaitSourceKind.Window)
+            return "These figures cover the last " + Math.Round(r.Minutes).ToString("N0", CultureInfo.InvariantCulture)
+                   + " minutes, from the waits Watch my servers recorded. Idle waits are left out.";
+        var hours = r.Minutes / 60.0;
+        var ago = hours >= 1
+            ? Math.Round(hours).ToString("N0", CultureInfo.InvariantCulture) + " hours ago"
+            : Math.Round(r.Minutes).ToString("N0", CultureInfo.InvariantCulture) + " minutes ago";
+        var line = "These figures are totals since the last restart, " + ago + ". Idle waits are left out.";
+        return windowRead ? line + " No recorded figures cover the window you picked." : line;
+    }
+
+    private static string F(double v, int d) => v.ToString("N" + d, CultureInfo.InvariantCulture);
+
+    private static string FirstUrl(string sourceRef) => sourceRef.Split(';')[0].Trim();
+
+    // Colours live in wwwroot/css/DynamicDashboard.css (UiDebtRatchetTests: no new inline styles).
+    private static string StatusClass(WaitLevel level) => level switch
+    {
+        WaitLevel.Problem => "wait-status-problem",
+        WaitLevel.WorthALook => "wait-status-worth",
+        _ => "",
+    };
+}

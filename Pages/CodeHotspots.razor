@@ -1,0 +1,1005 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@page "/code-hotspots"
+@using SQLTriage.Components.Shared
+<PageTitle>SQLTriage - Code Hotspots</PageTitle>
+@inject IJSRuntime JS
+@inject ServerConnectionManager ConnectionManager
+@inject SQLTriage.Data.Services.CodeHotspotsService Service
+@inject SQLTriage.Data.Services.CodeHotspotsCacheService Cache
+@inject AppUserState UserState
+@inject Microsoft.Extensions.Logging.ILogger<CodeHotspots> Logger
+@using SQLTriage.Data
+@using SQLTriage.Data.Models
+@using Microsoft.Extensions.Logging
+@implements IAsyncDisposable
+
+<div class="hot-page">
+
+    <!-- Slim top toolbar: source, metric, mode -->
+    <div class="hot-toolbar">
+        <div class="hot-toolbar-left">
+            <i class="fa-solid fa-fire" style="color:var(--orange);font-size:16px;"></i>
+            <span class="hot-title">Code Hotspots</span>
+            @if (!_useMock && !string.IsNullOrEmpty(_selectedServer))
+            {
+                <span class="hot-source-pill"><i class="fa-solid fa-bolt"></i> @ServerDisplayName(_selectedServer)</span>
+            }
+            else if (_useMock)
+            {
+                <span class="hot-source-pill is-mock"><i class="fa-solid fa-flask"></i> Mock data</span>
+            }
+        </div>
+        <div class="hot-toolbar-right">
+            @if (!_useMock)
+            {
+                <ServerSelector Items="HotServerItems"
+                                SelectedId="@(string.IsNullOrEmpty(_selectedServer) ? null : _selectedServer)"
+                                SelectedIdChanged="OnHotServerChanged" />
+            }
+            @if (!_useMock)
+            {
+                <button class="hot-mode-toggle @(_viewMode == "delta" ? "is-live" : "")"
+                        @onclick="ToggleViewModeAsync"
+                        title="@(_viewMode == "delta" ? $"Showing change between the last two snapshots{_deltaSpanText}. Click for cumulative since plan cache." : "Showing cumulative since plan cache. Click for delta since last snapshot.")">
+                    <i class="fa-solid @(_viewMode == "delta" ? "fa-clock-rotate-left" : "fa-database")"></i>
+                    @(_viewMode == "delta" ? "Delta" : "Cumulative")
+                </button>
+            }
+            <button class="hot-mode-toggle @(_useMock ? "is-mock" : "is-live")" @onclick="ToggleMockAsync"
+                    title="Toggle between mocked sample data and live DMV">
+                <i class="fa-solid @(_useMock ? "fa-flask" : "fa-bolt")"></i>
+                @(_useMock ? "Mock" : "Live")
+            </button>
+        </div>
+    </div>
+
+    @if (!_useMock && !string.IsNullOrEmpty(_cadenceLine))
+    {
+        <div class="hot-cadence-line">@_cadenceLine</div>
+    }
+
+    @if (!string.IsNullOrEmpty(_errorMessage))
+    {
+        <div class="hot-error">
+            <i class="fa-solid fa-triangle-exclamation"></i> @_errorMessage
+            <button class="hot-error-close" @onclick="() => _errorMessage = string.Empty">×</button>
+        </div>
+    }
+
+    <div class="hot-body">
+
+        <!-- ── Left rail: drilldown navigator ──────────────────────── -->
+        <aside class="hot-rail">
+            <div class="hot-rail-head">
+                <i class="fa-solid fa-list-tree"></i>
+                <span>Drill down</span>
+            </div>
+
+            @if (!_useMock && string.IsNullOrEmpty(_selectedServer))
+            {
+                <div class="hot-rail-empty">
+                    <i class="fa-solid fa-server"></i>
+                    <p>Pick a server in the toolbar to begin.</p>
+                </div>
+            }
+            else if (_loading && _dbs.Count == 0)
+            {
+                <LoadingSpinner Message="Loading databases…" />
+            }
+            else if (_dbs.Count == 0)
+            {
+                <div class="hot-rail-empty">
+                    <i class="fa-solid fa-circle-info"></i>
+                    <p>No data yet.</p>
+                </div>
+            }
+            else
+            {
+                <div class="hot-rail-section-label">@_dbs.Count Databases</div>
+                <div class="hot-rail-note">Ad-hoc and prepared statements are counted under the database they were sent from, which may not be the database they read. Monitoring and system-catalogue queries are left out of these numbers and counted below the stat cards; the ones the rule misses still count, often under master.</div>
+                <div class="hot-rail-list">
+                    @foreach (var db in _dbs)
+                    {
+                        // Selected-row identity is the database id (db.Key), never the name: two unnamed
+                        // databases must not open together. The delta keys are guarded by CodeHotspotsCacheServiceTests;
+                        // the page's own selected-row identity has no test.
+                        var isOpen = _drillDb == db.Key && _level >= 1;
+                        var isActive = _drillDb == db.Key;
+                        <div class="hot-rail-item-wrap">
+                            <button class="hot-rail-item lvl-db @(isActive ? "active" : "")"
+                                    @onclick="() => OnDbClicked(db.Key)">
+                                <i class="fa-solid @(isOpen ? "fa-folder-open" : "fa-database")"></i>
+                                <span class="hot-rail-name" title="@(db.Reason ?? db.Name)">@db.Name</span>
+                                <span class="hot-rail-bar" style="--w: @(CssSvgNum.F(PctOfMaxDb(db)))%"></span>
+                                <span class="hot-rail-stat">@FormatMs(db.TotalCpuMs)</span>
+                            </button>
+
+                            @if (isOpen)
+                            {
+                                @if (_loading && _objs.Count == 0)
+                                {
+                                    <LoadingSpinner Message="Loading…" />
+                                }
+                                else
+                                {
+                                    @foreach (var obj in _objs)
+                                    {
+                                        var objIsActive = _drillObj == obj.Key && _level == 2;
+                                        var objIsOpen = _drillObj == obj.Key && _level >= 2;
+                                        <div class="hot-rail-item-wrap">
+                                            <button class="hot-rail-item lvl-obj @(objIsActive ? "active" : "")"
+                                                    @onclick="() => OnObjClicked(obj.Key)">
+                                                <i class="fa-solid @ObjIcon(obj.Kind)"></i>
+                                                <span class="hot-rail-name" title="@obj.Name">@TruncateMid(obj.Name, 28)</span>
+                                                <span class="hot-rail-bar" style="--w: @(CssSvgNum.F(PctOfMaxObj(obj)))%"></span>
+                                                <span class="hot-rail-stat">@FormatMs(obj.TotalCpuMs)</span>
+                                            </button>
+
+                                            @if (objIsOpen)
+                                            {
+                                                @if (_loading && _stmts.Count == 0)
+                                                {
+                                                    <LoadingSpinner Message="Loading…" />
+                                                }
+                                                else
+                                                {
+                                                    @foreach (var s in _stmts)
+                                                    {
+                                                        var stmtIsActive = _selectedLeaf?.Name == s.Name;
+                                                        <button class="hot-rail-item lvl-stmt @(stmtIsActive ? "active" : "")"
+                                                                @onclick="() => OnStmtClicked(s)">
+                                                            <i class="fa-solid fa-code"></i>
+                                                            <span class="hot-rail-name" title="@s.Name">@TruncateMid(s.Name, 32)</span>
+                                                            <span class="hot-rail-bar" style="--w: @(CssSvgNum.F(PctOfMaxStmt(s)))%"></span>
+                                                            <span class="hot-rail-stat">@FormatMs(s.TotalCpuMs)</span>
+                                                        </button>
+                                                    }
+                                                }
+                                            }
+                                        </div>
+                                    }
+                                }
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </aside>
+
+        <!-- ── Right pane: treemap + detail ────────────────────────── -->
+        <main class="hot-main">
+            <div class="hot-main-head">
+                <span class="hot-main-title">
+                    @if (_level == 0) { <text>CPU breakdown by database</text> }
+                    else if (_level == 1) { <text>CPU breakdown of objects in <b>@DrillDbLabel()</b></text> }
+                    else { <text>CPU breakdown of statements in <b>@DrillObjLabel()</b></text> }
+                </span>
+                <div class="hot-metric-switch" title="Click a metric to re-pack tiles by that value">
+                    @foreach (var m in _metrics)
+                    {
+                        <button class="hot-metric-btn @(_metric == m.Key ? "active" : "")"
+                                @onclick="() => SetMetric(m.Key)" title="@m.Tip">
+                            <i class="@m.Icon"></i> <span class="hot-metric-label">@m.Label</span>
+                        </button>
+                    }
+                </div>
+            </div>
+
+            <div class="hot-canvas-wrap">
+                <div id="hot-treemap" class="hot-canvas"></div>
+
+                @if (_selectedLeaf is not null)
+                {
+                    <aside class="hot-detail">
+                        <div class="hot-detail-head">
+                            <span class="hot-detail-kind">@_selectedLeaf.Kind</span>
+                            <span class="hot-detail-name">@_selectedLeaf.Name</span>
+                            <button class="hot-detail-close" @onclick="() => _selectedLeaf = null">×</button>
+                        </div>
+                        @if (!string.IsNullOrEmpty(_selectedLeaf.Snippet))
+                        {
+                            <pre class="hot-detail-sql">@_selectedLeaf.Snippet</pre>
+                        }
+                        @{ var topQueriesHref = SQLTriage.Data.Services.QueryContext.QueryContextLinks.ForQuery(SelectedServerName, _selectedLeaf.QueryHash, _selectedLeaf.DbId); }
+                        @if (topQueriesHref is not null)
+                        {
+                            <a class="hot-detail-link" href="@topQueriesHref" title="@SQLTriage.Data.Services.QueryContext.QueryContextText.HotspotLinkTitle"><i class="fa-solid fa-magnifying-glass-chart"></i> @SQLTriage.Data.Services.QueryContext.QueryContextText.HotspotLinkText</a>
+                        }
+                        <div class="hot-detail-grid">
+                            <div><span class="hot-k">Executions</span><span class="hot-v">@_selectedLeaf.Execs.ToString("N0")</span></div>
+                            <div><span class="hot-k">Total CPU</span><span class="hot-v">@FormatMs(_selectedLeaf.TotalCpuMs)</span></div>
+                            <div><span class="hot-k">Avg CPU</span><span class="hot-v">@FormatMs(_selectedLeaf.AvgCpuMs)</span></div>
+                            <div><span class="hot-k">Total Reads</span><span class="hot-v">@_selectedLeaf.Reads.ToString("N0")</span></div>
+                            <div><span class="hot-k">Total Writes</span><span class="hot-v">@_selectedLeaf.Writes.ToString("N0")</span></div>
+                            <div><span class="hot-k">@(_shownDelta ? "% of CPU" : "% of this object's CPU (monitoring left out)")</span><span class="hot-v">@_selectedLeaf.PctOfTotal.ToString("F2")%</span></div>
+                        </div>
+                    </aside>
+                }
+
+                @if (HasNoData())
+                {
+                    <div class="hot-canvas-empty">
+                        <i class="fa-solid fa-arrow-left"></i>
+                        <p><b>Pick a level on the left to drill in.</b></p>
+                        <p class="hot-canvas-empty-sub">
+                            @if (!_useMock && string.IsNullOrEmpty(_selectedServer))
+                            {
+                                <text>You'll need to pick a SQL Server connection first.</text>
+                            }
+                            else
+                            {
+                                <text>Hover a row to preview, click to drill in. Switch metric (top right) to change what 'biggest' means.</text>
+                            }
+                        </p>
+                    </div>
+                }
+
+            </div>
+
+            <!-- ── Stats strip ───────────────────────────────────────────── -->
+            @{
+                var rows = CurrentRows();
+                var hasRows = rows.Count > 0;
+                var totalExecs = hasRows ? rows.Sum(r => r.Execs) : 0;
+                var totalCpu = hasRows ? rows.Sum(r => r.TotalCpuMs) : 0;
+                var totalReads = hasRows ? rows.Sum(r => r.Reads) : 0;
+                var totalWrites = hasRows ? rows.Sum(r => r.Writes) : 0;
+                var distinct = rows.Count;
+                var topRow = hasRows ? rows.OrderByDescending(r => r.TotalCpuMs).First() : null;
+                var topPct = (hasRows && totalCpu > 0) ? topRow!.TotalCpuMs * 100.0 / totalCpu : 0;
+                var deltaPrefix = _viewMode == "delta" ? "Δ " : "";
+                var grainLabel = _level switch { 0 => "databases", 1 => "objects", _ => "statements" };
+            }
+            <div class="hot-stats-strip">
+                <div class="hot-stat-tile @(_viewMode == "delta" ? "is-delta" : "")">
+                    <span class="hot-stat-label">@(deltaPrefix)Executions</span>
+                    <span class="hot-stat-value">@totalExecs.ToString("N0")</span>
+                    <span class="hot-stat-sub">across @distinct @grainLabel</span>
+                </div>
+                <div class="hot-stat-tile @(_viewMode == "delta" ? "is-delta" : "")">
+                    <span class="hot-stat-label">@(deltaPrefix)Total CPU</span>
+                    <span class="hot-stat-value">@FormatMs(totalCpu)</span>
+                    <span class="hot-stat-sub">@(_viewMode == "delta" ? "since last snapshot" : "since plan cache")</span>
+                </div>
+                <div class="hot-stat-tile @(_viewMode == "delta" ? "is-delta" : "")">
+                    <span class="hot-stat-label">@(deltaPrefix)Reads / Writes</span>
+                    <span class="hot-stat-value">@totalReads.ToString("N0") <span class="hot-stat-sep">/</span> @totalWrites.ToString("N0")</span>
+                    <span class="hot-stat-sub">logical pages</span>
+                </div>
+                <div class="hot-stat-tile @(_viewMode == "delta" ? "is-delta" : "") hot-stat-tile-wide">
+                    <span class="hot-stat-label">Top @grainLabel.TrimEnd('s')</span>
+                    <span class="hot-stat-value hot-stat-value-name">@(topRow?.Name ?? "—")</span>
+                    <span class="hot-stat-sub">@(topRow is null ? "no data" : $"{FormatMs(topRow.TotalCpuMs)} · {topPct:F1}% of the CPU listed here (monitoring left out)")</span>
+                </div>
+            </div>
+
+            <!-- ── What the monitoring rule left out (lane hotspots-own-queries): never hidden silently ── -->
+            <div class="hot-leftout @(_shownDelta ? "is-delta" : "")">
+                <div class="hot-leftout-head">
+                    <i class="fa-solid fa-eye-slash"></i>
+                    <span><b>@SQLTriage.Data.Services.MonitoringStatementRule.Headline</b>, on this server</span>
+                </div>
+                @if (_useMock)
+                {
+                    <div class="hot-leftout-line">Shown for a live server only; mock data has no left-out figure.</div>
+                }
+                else if (_leftOut is null)
+                {
+                    <div class="hot-leftout-line">Not read yet.</div>
+                }
+                else if (_leftOut.Statements == 0)
+                {
+                    <div class="hot-leftout-line">None @(_shownDelta ? "moved since the last snapshot" : "in the plan cache").</div>
+                }
+                else
+                {
+                    <div class="hot-leftout-line">
+                        @_leftOut.Statements.ToString("N0") @(_leftOut.Statements == 1 ? "statement" : "statements"),
+                        @FormatMs(_leftOut.CpuMs) CPU @(_shownDelta ? "since the last snapshot" : "in the plan cache"), not in the numbers above.
+                    </div>
+                    <div class="hot-leftout-line">
+                        By database:
+                        @for (var i = 0; i < _leftOut.Databases.Count; i++)
+                        {
+                            var d = _leftOut.Databases[i];
+                            <span class="hot-leftout-db">@d.Name: @FormatMs(d.CpuMs), @d.Statements.ToString("N0") @(d.Statements == 1 ? "statement" : "statements")</span>@(i < _leftOut.Databases.Count - 1 ? " · " : "")
+                        }
+                    </div>
+                }
+                <div class="hot-leftout-def">
+                    @SQLTriage.Data.Services.MonitoringStatementRule.Definition
+                    @SQLTriage.Data.Services.MonitoringStatementRule.NotCaught
+                </div>
+            </div>
+        </main>
+    </div>
+</div>
+
+@code {
+
+    private int _level = 0;
+    private string _drillDb = "";
+    private string _drillObj = "";
+    private string _metric = "cpu";
+    private bool _useMock = false;
+    private string _viewMode = "cumulative"; // "cumulative" | "delta" — flips to delta automatically when ≥2 snapshots exist
+    private LeafInfo? _selectedLeaf;
+    private DotNetObjectReference<CodeHotspots>? _dotNetRef;
+    private bool _jsReady;
+
+    private string _selectedServer = "";
+
+    // CC4 (lane collector-cadence-and-report): the capture cadence and the span the Delta really covers, read from the
+    // service and its stored capture times, never stated as a literal period.
+    private string? _cadenceLine;
+    private string _deltaSpanText = "";
+
+    private void RefreshCadenceLine(string? server)
+    {
+        _deltaSpanText = "";
+        if (server is null) { _cadenceLine = null; return; }
+        (_cadenceLine, _deltaSpanText) = CadenceLineText(Cache.ReadCaptureTimes(server), Cache.CaptureInterval);
+    }
+
+    /// <summary>The cadence line and the toggle's span text from one read of the stored capture times. INV-H2 (lane
+    /// bundle-code-hotspots-and-plan-viewer): a failed read shows HistoryRead's could-not-read sentence, never "none is
+    /// stored". Guard: CodeHotspotsCacheCouldNotReadTests.</summary>
+    internal static (string? Line, string SpanText) CadenceLineText(
+        SQLTriage.Data.Services.HistoryRead<IReadOnlyList<DateTimeOffset>> times, TimeSpan interval)
+    {
+        var every = $"Captured every {SQLTriage.Data.Services.AlertCadence.FormatDuration(interval)} (CodeHotspots:CaptureIntervalMinutes).";
+        if (times.CouldNotRead) return ($"{times.NoteText} {every}", "");
+        var t = times.Value;
+        if (t.Count >= 2)
+        {
+            var span = SQLTriage.Data.Services.AlertCadence.FormatDuration(t[0] - t[1]);
+            return ($"Delta covers {span}, from {Local(t[1])} to {Local(t[0])}. {every} "
+                + "Delta leaves out plans evicted between the two snapshots.", $" ({span})");
+        }
+        if (t.Count == 1)
+        {
+            return ($"Delta needs two snapshots; the next is due about {Local(t[0] + interval)}. "
+                + $"Cumulative shows the plan cache now. {every}", "");
+        }
+        return ($"Delta needs two snapshots; none is stored for this server yet. {every}", "");
+    }
+
+    internal static string Local(DateTimeOffset at) => at.ToLocalTime().ToString("dd MMM HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+
+    // Shared ServerSelector (id mode, composite Key) adapter.
+    private IReadOnlyList<(string Id, string Label)> HotServerItems =>
+        _availableServers.Select(s => (s.Key, s.Display)).ToList();
+
+    private async Task OnHotServerChanged(string? id)
+    {
+        _selectedServer = id ?? "";
+        await OnServerChangedAsync();
+    }
+    private string _errorMessage = "";
+    private bool _loading;
+    private List<ServerOpt> _availableServers = new();
+
+    private List<SQLTriage.Data.Services.CodeHotspotsService.DbRow> _dbs = new();
+    private List<SQLTriage.Data.Services.CodeHotspotsService.ObjRow> _objs = new();
+    private List<SQLTriage.Data.Services.CodeHotspotsService.StatementRow> _stmts = new();
+
+    // What the monitoring rule left out, server-wide; read with the database grain and kept while drilling.
+    private SQLTriage.Data.Services.CodeHotspotsService.LeftOutSummary? _leftOut;
+    // True when the rows on screen came from the delta cache (the toggle can say delta while no delta exists yet).
+    private bool _shownDelta;
+
+    private record ServerOpt(string Key, string Display, ServerConnection Conn, string Server);
+    private record MetricDef(string Key, string Label, string Icon, string Tip);
+    private readonly MetricDef[] _metrics = new[]
+    {
+        new MetricDef("cpu",     "CPU",        "fa-solid fa-microchip",       "Sized by total worker time"),
+        new MetricDef("reads",   "Reads",      "fa-solid fa-book-open",       "Sized by total logical reads"),
+        new MetricDef("writes",  "Writes",     "fa-solid fa-pen-to-square",   "Sized by total logical writes"),
+        new MetricDef("execs",   "Execs",      "fa-solid fa-play",            "Sized by execution count"),
+        new MetricDef("avgcpu",  "Avg CPU",    "fa-solid fa-stopwatch",       "Sized by avg CPU per execution"),
+    };
+
+    public sealed class LeafInfo
+    {
+        public string Kind { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string? Snippet { get; set; }
+        public long Execs { get; set; }
+        public double TotalCpuMs { get; set; }
+        public double AvgCpuMs { get; set; }
+        public long Reads { get; set; }
+        public long Writes { get; set; }
+        public double PctOfTotal { get; set; }
+        /// <summary>The statement's query_hash (live view only), the key of its Top queries view (lane query-centric-drilldown, R7).</summary>
+        public string? QueryHash { get; set; }
+        public int? DbId { get; set; }
+    }
+
+    // The instance name of the selected server, the key Top queries and the stored history use.
+    private string? SelectedServerName => _availableServers.FirstOrDefault(o => o.Key == _selectedServer)?.Server;
+
+    protected override void OnInitialized()
+    {
+        _availableServers = ConnectionManager.GetEnabledConnections()
+            .SelectMany(c => c.GetServerList().Select(s => new ServerOpt(c.Id + "|" + s, s, c, s)))
+            .ToList();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _dotNetRef = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("codeHotspots.init", "hot-treemap", _dotNetRef);
+            _jsReady = true;
+            await ReloadCurrentLevelAsync();
+        }
+    }
+
+    private System.Threading.CancellationTokenSource? _reloadCts;
+    private long _reloadGen;
+    private bool _disposed;
+
+    private async Task ReloadCurrentLevelAsync()
+    {
+        _reloadCts?.Cancel();
+        _reloadCts?.Dispose();
+        var cts = _reloadCts = new System.Threading.CancellationTokenSource();
+        var myGen = ++_reloadGen;
+        // K5: captured now. The next reload disposes this source, and a disposed source's Token throws.
+        var ct = cts.Token;
+        // W1-03 (K16): from here this call owns the loading flag. The load it superseded skips its own reset (its
+        // generation is stale), so the flag is cleared before the early returns below; the live path sets it again.
+        // Guard: LifecycleAndSwitchHygieneTests.CodeHotspots_an_early_return_after_the_generation_bump_clears_the_loading_flag.
+        _loading = false;   // W1-03: cleared here for every early return below
+
+        if (_useMock)
+        {
+            _leftOut = null; _shownDelta = false;
+            if (_dbs.Count == 0) _dbs = MockData.Databases();
+            if (_level >= 1 && _objs.Count == 0) _objs = MockData.Objects(_drillDb);
+            if (_level >= 2 && _stmts.Count == 0) _stmts = MockData.Statements(_drillDb, _drillObj);
+            await PushDataAsync();
+            StateHasChanged();
+            return;
+        }
+
+        if (string.IsNullOrEmpty(_selectedServer))
+        {
+            _dbs.Clear(); _objs.Clear(); _stmts.Clear();
+            _leftOut = null; _shownDelta = false;
+            RefreshCadenceLine(null);
+            await PushDataAsync();
+            return;
+        }
+
+        var opt = _availableServers.FirstOrDefault(o => o.Key == _selectedServer);
+        if (opt is null) { _errorMessage = "Selected server not found."; return; }
+        RefreshCadenceLine(opt.Server);
+
+        _loading = true;
+        _errorMessage = "";
+        StateHasChanged();
+        try
+        {
+            // INV-H2: in Delta mode a failed read of the cache store is shown, never a silent fall back to Cumulative.
+            // Cumulative mode reads nothing from the cache here.
+            var useDelta = false;
+            if (_viewMode == "delta")
+            {
+                var hasDelta = Cache.ReadHasDelta(opt.Server);
+                if (hasDelta.CouldNotRead)
+                {
+                    _dbs.Clear(); _objs.Clear(); _stmts.Clear();
+                    _leftOut = null; _shownDelta = false;
+                    await PushDataAsync();
+                    // After the draw: PushDataAsync replaces the banner with its own text when the draw throws.
+                    _errorMessage = hasDelta.NoteText ?? "";
+                    return;
+                }
+                useDelta = hasDelta.Value;
+            }
+
+            if (_level == 0 || _dbs.Count == 0 || _leftOut is null || _shownDelta != useDelta)
+            {
+                // Reset first: a failed read must never leave the previous server's figures under "on this server".
+                _leftOut = null; _shownDelta = false;
+                // The reveal is read with the grain it explains, from the same source (live or delta). Live, both come
+                // from ONE read of the plan cache (lane bundle-hotspots-collector, CodeHotspotsSql.DatabasesAndLeftOut).
+                if (useDelta)
+                {
+                    _dbs = Cache.ComputeDeltaDatabases(opt.Server).Select(DbRowFromDelta).ToList();
+                    _leftOut = Cache.ComputeDeltaLeftOut(opt.Server);
+                }
+                else
+                {
+                    var live = await Service.GetDatabasesAndLeftOutAsync(opt.Conn, opt.Server, ct);
+                    if (_disposed || myGen != _reloadGen) return;
+                    _dbs = live.Databases;
+                    _leftOut = live.LeftOut;
+                }
+                _shownDelta = useDelta;
+            }
+            // Live drills go BY ID (the keys are ids): an unnamed database drills like any other.
+            if (_level >= 1 && _objs.Count == 0)
+            {
+                var dbId = int.Parse(_drillDb, System.Globalization.CultureInfo.InvariantCulture);
+                if (useDelta)
+                {
+                    _objs = Cache.ComputeDeltaObjects(opt.Server, dbId).Select(ObjRowFromDelta).ToList();
+                }
+                else
+                {
+                    var objs = await Service.GetObjectsAsync(opt.Conn, opt.Server, dbId, ct);
+                    if (_disposed || myGen != _reloadGen) return;
+                    _objs = objs;
+                }
+            }
+            if (_level >= 2 && _stmts.Count == 0)
+            {
+                var dbId = int.Parse(_drillDb, System.Globalization.CultureInfo.InvariantCulture);
+                int? objId = _drillObj == SQLTriage.Data.Services.CodeHotspotsService.AdHocKey
+                    ? null
+                    : int.Parse(_drillObj, System.Globalization.CultureInfo.InvariantCulture);
+                if (useDelta)
+                {
+                    _stmts = Cache.ComputeDeltaStatements(opt.Server, dbId, objId).Select(StatementRowFromDelta).ToList();
+                }
+                else
+                {
+                    var stmts = await Service.GetStatementsAsync(opt.Conn, opt.Server, dbId, objId, ct);
+                    if (_disposed || myGen != _reloadGen) return;
+                    _stmts = stmts;
+                }
+            }
+            await PushDataAsync();
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // Cancelled by a newer server switch or disposal; discard stale load.
+        }
+        catch (Exception ex) when (CancellationClassifier.IsCancelled(ex, ct))
+        {
+            // K5: superseded or disposed. An error the cancel raised (a SqlException, a closed reader) is not a failed live query.
+            CancellationClassifier.LogCoincident(Logger, ex);
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed && myGen == _reloadGen)
+                _errorMessage = $"Live query failed: {SafeErrorText.For(ex, UserState, Logger)}";
+        }
+        finally
+        {
+            if (!_disposed && myGen == _reloadGen)
+            {
+                _loading = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private static SQLTriage.Data.Services.CodeHotspotsService.DbRow DbRowFromDelta(
+        SQLTriage.Data.Services.CodeHotspotsCacheService.DeltaRow d) => new()
+    {
+        Name = d.DisplayName ?? d.Key,
+        DbId = d.DbId,
+        Reason = d.Reason,
+        Objects = 0, // delta doesn't track distinct object count
+        Execs = d.DeltaExecs,
+        TotalCpuMs = d.DeltaTotalCpuMs,
+        AvgCpuMs = d.DeltaAvgCpuMs,
+        Reads = d.DeltaReads,
+        Writes = d.DeltaWrites
+    };
+
+    private static SQLTriage.Data.Services.CodeHotspotsService.ObjRow ObjRowFromDelta(
+        SQLTriage.Data.Services.CodeHotspotsCacheService.DeltaRow d) => new()
+    {
+        Name = d.DisplayName ?? d.Key,
+        Kind = d.Kind ?? "Other",
+        ObjectId = d.ObjectId,
+        AdHoc = d.Kind == "AdHoc",
+        Statements = 0,
+        Execs = d.DeltaExecs,
+        TotalCpuMs = d.DeltaTotalCpuMs,
+        AvgCpuMs = d.DeltaAvgCpuMs,
+        Reads = d.DeltaReads,
+        Writes = d.DeltaWrites
+    };
+
+    private static SQLTriage.Data.Services.CodeHotspotsService.StatementRow StatementRowFromDelta(
+        SQLTriage.Data.Services.CodeHotspotsCacheService.DeltaRow d) => new()
+    {
+        Name = SQLTriage.Data.Services.CodeHotspotsService.ShortNameForDelta(d.DisplayName ?? ""),
+        Snippet = d.DisplayName ?? "",
+        Execs = d.DeltaExecs,
+        TotalCpuMs = d.DeltaTotalCpuMs,
+        AvgCpuMs = d.DeltaAvgCpuMs,
+        Reads = d.DeltaReads,
+        Writes = d.DeltaWrites,
+        PctOfTotal = 0 // recomputed at render time
+    };
+
+    private async Task ToggleViewModeAsync()
+    {
+        _viewMode = _viewMode == "delta" ? "cumulative" : "delta";
+        _dbs.Clear(); _objs.Clear(); _stmts.Clear();
+        _leftOut = null; _shownDelta = false;
+        await ReloadCurrentLevelAsync();
+    }
+
+    // A drawing failure's banner starts with this, so the next good draw clears it (and nothing else).
+    private const string DrawFailedPrefix = "Could not draw the map. ";
+
+    /// <summary>
+    /// Draws the current level. A failure here is a DRAWING failure, never a query failure: it is handled here, so it
+    /// never reaches ReloadCurrentLevelAsync's "Live query failed" catch, and the script's stack goes to the log only
+    /// (SafeErrorText.ForResult). A closed circuit is not an error. Guard: CodeHotspotsDrawFailureRenderTests.
+    /// </summary>
+    private async Task PushDataAsync()
+    {
+        if (!_jsReady) return;
+        try
+        {
+            var nodes = BuildNodes();
+            await JS.InvokeVoidAsync("codeHotspots.render", "hot-treemap", nodes, _metric);
+        }
+        catch (JSDisconnectedException ex)
+        {
+            Logger.LogDebug(ex, "Code Hotspots: the circuit closed before the treemap was drawn");
+            return;
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = DrawFailedPrefix + SafeErrorText.ForResult(ex, Logger);
+            StateHasChanged();
+            return;
+        }
+        if (_errorMessage.StartsWith(DrawFailedPrefix, StringComparison.Ordinal))
+        {
+            _errorMessage = "";
+            StateHasChanged();
+        }
+    }
+
+    private async Task SetMetric(string key)
+    {
+        if (_metric == key) return;
+        _metric = key;
+        await PushDataAsync();
+    }
+
+    private async Task ToggleMockAsync()
+    {
+        _useMock = !_useMock;
+        _level = 0; _drillDb = ""; _drillObj = "";
+        _selectedLeaf = null;
+        _dbs.Clear(); _objs.Clear(); _stmts.Clear();
+        _leftOut = null; _shownDelta = false;
+        _errorMessage = "";
+        await ReloadCurrentLevelAsync();
+    }
+
+    private async Task OnServerChangedAsync()
+    {
+        _level = 0; _drillDb = ""; _drillObj = "";
+        _selectedLeaf = null;
+        _dbs.Clear(); _objs.Clear(); _stmts.Clear();
+        _leftOut = null; _shownDelta = false;
+        await ReloadCurrentLevelAsync();
+    }
+
+    private string DrillDbLabel() => _dbs.FirstOrDefault(d => d.Key == _drillDb)?.Name ?? _drillDb;
+    private string DrillObjLabel() => _objs.FirstOrDefault(o => o.Key == _drillObj)?.Name ?? _drillObj;
+
+    private async Task OnDbClicked(string dbKey)
+    {
+        if (_drillDb == dbKey && _level >= 1)
+        {
+            // Already open — collapse back to root level
+            _drillDb = "";
+            _drillObj = "";
+            _level = 0;
+            _objs.Clear();
+            _stmts.Clear();
+        }
+        else
+        {
+            _drillDb = dbKey;
+            _drillObj = "";
+            _level = 1;
+            _objs.Clear();
+            _stmts.Clear();
+        }
+        _selectedLeaf = null;
+        await ReloadCurrentLevelAsync();
+    }
+
+    private async Task OnObjClicked(string objKey)
+    {
+        if (_drillObj == objKey && _level >= 2)
+        {
+            _drillObj = "";
+            _level = 1;
+            _stmts.Clear();
+        }
+        else
+        {
+            _drillObj = objKey;
+            _level = 2;
+            _stmts.Clear();
+        }
+        _selectedLeaf = null;
+        await ReloadCurrentLevelAsync();
+    }
+
+    private void OnStmtClicked(SQLTriage.Data.Services.CodeHotspotsService.StatementRow s)
+    {
+        _selectedLeaf = new LeafInfo
+        {
+            Kind = "Statement", Name = s.Name, Snippet = s.Snippet, QueryHash = s.QueryHash, DbId = s.DbId,
+            Execs = s.Execs, TotalCpuMs = s.TotalCpuMs, AvgCpuMs = s.AvgCpuMs,
+            Reads = s.Reads, Writes = s.Writes, PctOfTotal = s.PctOfTotal
+        };
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task OnTileClicked(string nodeId, string nodeName, string nodeKind)
+    {
+        // Tile ids carry the drill key ("db:<id>", "obj:<id>|adhoc"), never the display name.
+        if (nodeKind == "db" && _level == 0) await OnDbClicked(nodeId.StartsWith("db:") ? nodeId[3..] : nodeName);
+        else if (nodeKind == "obj" && _level == 1) await OnObjClicked(nodeId.StartsWith("obj:") ? nodeId[4..] : nodeName);
+        else if (nodeKind == "stmt")
+        {
+            var s = _stmts.FirstOrDefault(x => x.Name == nodeName);
+            if (s != null) OnStmtClicked(s);
+        }
+    }
+
+    private bool HasNoData()
+    {
+        if (_level == 0) return _dbs.Count == 0;
+        if (_level == 1) return _objs.Count == 0;
+        return _stmts.Count == 0;
+    }
+
+    private sealed record StatRow(string Name, long Execs, double TotalCpuMs, long Reads, long Writes);
+
+    /// <summary>Uniform projection of the current drill level — used by the
+    /// stats strip so it doesn't need to know about Db/Obj/Stmt row types.</summary>
+    private List<StatRow> CurrentRows() => _level switch
+    {
+        0 => _dbs.Select(d => new StatRow(d.Name, d.Execs, d.TotalCpuMs, d.Reads, d.Writes)).ToList(),
+        1 => _objs.Select(o => new StatRow(o.Name, o.Execs, o.TotalCpuMs, o.Reads, o.Writes)).ToList(),
+        _ => _stmts.Select(s => new StatRow(s.Name, s.Execs, s.TotalCpuMs, s.Reads, s.Writes)).ToList(),
+    };
+
+    private object[] BuildNodes()
+    {
+        if (_level == 0)
+        {
+            if (_dbs.Count == 0) return Array.Empty<object>();
+            var maxAvg = Math.Max(1, _dbs.Max(d => d.AvgCpuMs));
+            return _dbs.Select(d => new
+            {
+                id     = "db:" + d.Key,
+                name   = d.Name,
+                kind   = "db",
+                value  = MetricVal(d.Execs, d.TotalCpuMs, d.AvgCpuMs, d.Reads, d.Writes),
+                color  = HeatColor(d.AvgCpuMs, 0, maxAvg),
+                tip    = DatabaseTip(d)
+            }).Cast<object>().ToArray();
+        }
+        if (_level == 1)
+        {
+            if (_objs.Count == 0) return Array.Empty<object>();
+            var maxAvg = Math.Max(1, _objs.Max(o => o.AvgCpuMs));
+            return _objs.Select(o => new
+            {
+                id     = "obj:" + o.Key,
+                name   = o.Name,
+                kind   = "obj",
+                value  = MetricVal(o.Execs, o.TotalCpuMs, o.AvgCpuMs, o.Reads, o.Writes),
+                color  = HeatColor(o.AvgCpuMs, 0, maxAvg),
+                tip    = ObjectTip(o)
+            }).Cast<object>().ToArray();
+        }
+        if (_stmts.Count == 0) return Array.Empty<object>();
+        var maxStmt = Math.Max(1, _stmts.Max(s => s.AvgCpuMs));
+        return _stmts.Select(s => new
+        {
+            id     = "stmt:" + s.Name,
+            name   = s.Name,
+            kind   = "stmt",
+            value  = MetricVal(s.Execs, s.TotalCpuMs, s.AvgCpuMs, s.Reads, s.Writes),
+            color  = HeatColor(s.AvgCpuMs, 0, maxStmt),
+            tip    = StatementTip(s)
+        }).Cast<object>().ToArray();
+    }
+
+    // I1 (lane bundle-code-hotspots-and-plan-viewer): the treemap tooltip is MARKUP by design
+    // (codeHotspots.js showTip sets innerHTML), so every data string in it is HTML-encoded HERE,
+    // at the producer. Numbers and FormatMs(...) are not data text and stay as they are. Every
+    // `tip =` in BuildNodes must call one of these three: CodeHotspotsTipEncodingTests checks the
+    // encoding and (a tripwire on this file's characters) that no raw `tip =` comes back.
+    internal static string DatabaseTip(SQLTriage.Data.Services.CodeHotspotsService.DbRow d) =>
+        $"<b>{System.Web.HttpUtility.HtmlEncode(d.Name)}</b><br/>Objects: {d.Objects}<br/>Execs: {d.Execs:N0}<br/>CPU: {FormatMs(d.TotalCpuMs)}<br/>Reads: {d.Reads:N0}<br/>Writes: {d.Writes:N0}";
+
+    internal static string ObjectTip(SQLTriage.Data.Services.CodeHotspotsService.ObjRow o) =>
+        $"<b>{System.Web.HttpUtility.HtmlEncode(o.Name)}</b><br/><i>{System.Web.HttpUtility.HtmlEncode(o.Kind)}</i><br/>Statements: {o.Statements}<br/>Execs: {o.Execs:N0}<br/>CPU: {FormatMs(o.TotalCpuMs)}<br/>Avg: {FormatMs(o.AvgCpuMs)}/exec";
+
+    internal static string StatementTip(SQLTriage.Data.Services.CodeHotspotsService.StatementRow s) =>
+        $"<pre style='margin:0;font-size:10px;max-width:280px;white-space:pre-wrap'>{System.Web.HttpUtility.HtmlEncode(s.Snippet ?? s.Name)}</pre><br/>CPU: {FormatMs(s.TotalCpuMs)}<br/>Avg: {FormatMs(s.AvgCpuMs)}/exec<br/>Reads: {s.Reads:N0}";
+
+    private double MetricVal(long execs, double totCpu, double avgCpu, long rds, long wrs) => _metric switch
+    {
+        "execs"  => execs,
+        "reads"  => rds,
+        "writes" => wrs,
+        "avgcpu" => avgCpu,
+        _        => totCpu
+    };
+
+    private double PctOfMaxDb(SQLTriage.Data.Services.CodeHotspotsService.DbRow d)
+    {
+        if (_dbs.Count == 0) return 0;
+        var max = _dbs.Max(x => x.TotalCpuMs);
+        return max <= 0 ? 0 : Math.Min(100, d.TotalCpuMs / max * 100);
+    }
+    private double PctOfMaxObj(SQLTriage.Data.Services.CodeHotspotsService.ObjRow o)
+    {
+        if (_objs.Count == 0) return 0;
+        var max = _objs.Max(x => x.TotalCpuMs);
+        return max <= 0 ? 0 : Math.Min(100, o.TotalCpuMs / max * 100);
+    }
+    private double PctOfMaxStmt(SQLTriage.Data.Services.CodeHotspotsService.StatementRow s)
+    {
+        if (_stmts.Count == 0) return 0;
+        var max = _stmts.Max(x => x.TotalCpuMs);
+        return max <= 0 ? 0 : Math.Min(100, s.TotalCpuMs / max * 100);
+    }
+
+    private string ServerDisplayName(string key)
+    {
+        var opt = _availableServers.FirstOrDefault(o => o.Key == key);
+        return opt?.Display ?? key;
+    }
+
+    private static string HeatColor(double avgMs, double lo, double hi)
+    {
+        var t = Math.Clamp((avgMs - lo) / Math.Max(0.001, hi - lo), 0, 1);
+        var bucket = t < 0.20 ? "cold" : t < 0.45 ? "cool" : t < 0.65 ? "mid" : t < 0.85 ? "warm" : "hot";
+        return $"var(--hot-{bucket})";
+    }
+
+    private static string ObjIcon(string kind) => kind switch
+    {
+        "StoredProc" => "fa-cube",
+        "ScalarFn"   => "fa-superscript",
+        "TableFn"    => "fa-table",
+        "InlineFn"   => "fa-bolt",
+        "Trigger"    => "fa-arrow-right-arrow-left",
+        "View"       => "fa-eye",
+        "AdHoc"      => "fa-terminal",
+        _            => "fa-code"
+    };
+
+    private static string TruncateMid(string s, int maxLen)
+    {
+        if (string.IsNullOrEmpty(s) || s.Length <= maxLen) return s;
+        var keep = (maxLen - 1) / 2;
+        return s[..keep] + "…" + s[^keep..];
+    }
+
+    private static string FormatMs(double ms)
+    {
+        if (ms < 1) return $"{ms:F2} ms";
+        if (ms < 1000) return $"{ms:F0} ms";
+        if (ms < 60000) return $"{ms/1000.0:F1} s";
+        return $"{ms/60000.0:F1} min";
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        ++_reloadGen;
+        _reloadCts?.Cancel();
+        _reloadCts?.Dispose();
+        _reloadCts = null;
+        try { await JS.InvokeVoidAsync("codeHotspots.dispose", "hot-treemap"); } catch { /* the circuit is already gone when the page closes: the treemap went with it */ }
+        _dotNetRef?.Dispose();
+    }
+
+    // ── Mock data ──────────────────────────────────────────────────
+    private static class MockData
+    {
+        public static List<SQLTriage.Data.Services.CodeHotspotsService.DbRow> Databases() => new()
+        {
+            new() { Name="SQLWATCH",       Objects=16,  Execs=15_966, TotalCpuMs=130_673, AvgCpuMs=8.2,  Reads=6_598_020, Writes=69_045 },
+            new() { Name="msdb",           Objects=42,  Execs=22_148, TotalCpuMs= 38_902, AvgCpuMs=1.8,  Reads=  214_881, Writes=11_402 },
+            new() { Name="WideWorldImporters", Objects=87, Execs= 4_551, TotalCpuMs= 21_307, AvgCpuMs=4.7, Reads=1_038_412, Writes=82_119 },
+            new() { Name="AdventureWorks", Objects=51,  Execs= 1_982, TotalCpuMs=  9_133, AvgCpuMs=4.6,  Reads=  448_029, Writes= 6_810 },
+            new() { Name="ContosoSales",   Objects=23,  Execs=   711, TotalCpuMs=  3_204, AvgCpuMs=4.5,  Reads=   88_114, Writes= 2_117 },
+            new() { Name="tempdb (adhoc)", Objects=8,   Execs=   612, TotalCpuMs=  1_088, AvgCpuMs=1.8,  Reads=   12_488, Writes=   801 },
+        };
+
+        public static List<SQLTriage.Data.Services.CodeHotspotsService.StatementRow> Statements(string dbName, string objName)
+        {
+            if (dbName == "SQLWATCH" && objName.StartsWith("usp_sqlwatch_logger_performance"))
+            {
+                return new()
+                {
+                    new() { Name="INSERT @target FROM sys.dm_os_performance_counters", Snippet="INSERT INTO @target\nSELECT counter_name, instance_name, cntr_value\nFROM sys.dm_os_performance_counters\nWHERE counter_name IN (...)", Execs=174,  TotalCpuMs=54_144, AvgCpuMs=311.2, Reads=413_223, Writes=6_490, PctOfTotal=41.43 },
+                    new() { Name="INSERT logger_perfmon SELECT ... perf_counters_history", Snippet="INSERT INTO dbo.logger_perfmon\nSELECT ... FROM dbo.perf_counters_history\nWHERE snapshot_time > @last", Execs=654,  TotalCpuMs=13_679, AvgCpuMs=20.9,  Reads=231_431, Writes=144,    PctOfTotal=10.47 },
+                    new() { Name="UPDATE wait_stats baseline diff", Snippet="UPDATE w SET wait_time_ms = w.wait_time_ms - p.wait_time_ms\nFROM dbo.logger_wait_stats w\nJOIN dbo.logger_wait_stats_prev p ON w.wait_type = p.wait_type", Execs=1075, TotalCpuMs=12_498, AvgCpuMs=11.6, Reads=639_690, Writes=3_434, PctOfTotal=9.56 },
+                    new() { Name="MERGE logger_disk_usage", Snippet="MERGE dbo.logger_disk_usage target\nUSING (SELECT ... FROM sys.dm_io_virtual_file_stats(NULL,NULL)) src\nON ...", Execs=1075, TotalCpuMs=10_757, AvgCpuMs=10.0, Reads=438_815, Writes=8_040, PctOfTotal=8.23 },
+                    new() { Name="INSERT logger_blocking from sys.dm_tran_locks", Snippet="INSERT INTO dbo.logger_blocking\nSELECT ... FROM sys.dm_tran_locks l\nJOIN sys.dm_exec_requests r ON ...", Execs=1075, TotalCpuMs=10_109, AvgCpuMs=9.4, Reads=1_230_060, Writes=136, PctOfTotal=7.74 },
+                    new() { Name="INSERT logger_index_usage SELECT ... index_usage_stats", Snippet="INSERT INTO dbo.logger_index_usage\nSELECT * FROM sys.dm_db_index_usage_stats", Execs=1075, TotalCpuMs= 8_264, AvgCpuMs=7.7, Reads=1_378_778, Writes=4_581, PctOfTotal=6.32 },
+                    new() { Name="DELETE old rows older than retention", Snippet="DELETE FROM dbo.logger_perfmon\nWHERE snapshot_time < DATEADD(DAY,-@retention,GETDATE())", Execs=350, TotalCpuMs=890, AvgCpuMs=2.5, Reads=12_488, Writes=1_402, PctOfTotal=0.68 },
+                    new() { Name="SELECT @last = MAX(snapshot_id) FROM logger_header", Snippet="SELECT @last = MAX(snapshot_id) FROM dbo.logger_header", Execs=174, TotalCpuMs=18, AvgCpuMs=0.10, Reads=348, Writes=0, PctOfTotal=0.01 },
+                };
+            }
+            return Enumerable.Range(1, 6).Select(i => new SQLTriage.Data.Services.CodeHotspotsService.StatementRow
+            {
+                Name = $"Statement #{i} of {objName}",
+                Snippet = $"-- statement {i}\nSELECT ...",
+                Execs = 100 * i,
+                TotalCpuMs = 1500.0 / i,
+                AvgCpuMs = (1500.0 / i) / (100 * i),
+                Reads = 8000 * i, Writes = 200 * i,
+                PctOfTotal = 100.0 / (i + 1)
+            }).ToList();
+        }
+
+        public static List<SQLTriage.Data.Services.CodeHotspotsService.ObjRow> Objects(string dbName) => dbName switch
+        {
+            "SQLWATCH" => new()
+            {
+                new() { Name="usp_sqlwatch_logger_performance", Kind="StoredProc", Statements=8, Execs=5_128, TotalCpuMs=110_359, AvgCpuMs=21.5, Reads=4_344_445, Writes=22_825 },
+                new() { Name="usp_sqlwatch_logger_xes_blockers",Kind="StoredProc", Statements=4, Execs=  205, TotalCpuMs=  4_071, AvgCpuMs=19.9, Reads=  226_525, Writes=    62 },
+                new() { Name="usp_sqlwatch_internal_get_xes_data",Kind="StoredProc",Statements=3,Execs=  410, TotalCpuMs=    353, AvgCpuMs=0.86, Reads=      820, Writes=     0 },
+                new() { Name="ufn_sqlwatch_get_clr_collector_status",Kind="ScalarFn",Statements=1,Execs=2_870,TotalCpuMs=    637, AvgCpuMs=0.22, Reads=   68_880, Writes=     0 },
+                new() { Name="usp_sqlwatch_internal_action_queue_get_next",Kind="StoredProc",Statements=2,Execs=1_240,TotalCpuMs=   533, AvgCpuMs=0.43, Reads=    2_480, Writes=     0 },
+                new() { Name="usp_sqlwatch_internal_insert_header",Kind="StoredProc",Statements=2,Execs=1_240,TotalCpuMs=  657, AvgCpuMs=0.53, Reads=   28_932, Writes=   831 },
+                new() { Name="ufn_sqlwatch_get_config_value", Kind="ScalarFn",   Statements=1, Execs=12_400,TotalCpuMs=  1_240, AvgCpuMs=0.10, Reads=   24_800, Writes=     0 },
+                new() { Name="usp_sqlwatch_logger_requests_and_sessions",Kind="StoredProc",Statements=3,Execs=  654, TotalCpuMs=  2_412, AvgCpuMs=3.69, Reads=   54_936, Writes=     0 },
+                new() { Name="usp_sqlwatch_internal_process_checks",Kind="StoredProc",Statements=5,Execs=  410, TotalCpuMs= 1_431, AvgCpuMs=3.49, Reads=  151_843, Writes= 1_595 },
+                new() { Name="ufn_sqlwatch_get_product_version", Kind="ScalarFn",  Statements=1, Execs=8_960, TotalCpuMs=     448, AvgCpuMs=0.05, Reads=        0, Writes=     0 },
+            },
+            "msdb" => new()
+            {
+                new() { Name="sp_sqlagent_log_jobhistory",   Kind="StoredProc", Statements=12, Execs= 7_870, TotalCpuMs=30_143, AvgCpuMs=3.83, Reads= 51_745, Writes= 301 },
+                new() { Name="sp_sqlagent_has_server_access",Kind="StoredProc", Statements= 4, Execs=    9, TotalCpuMs= 6_624, AvgCpuMs=735.9,Reads= 14_245, Writes=  33 },
+                new() { Name="sp_get_jobhistory",            Kind="StoredProc", Statements= 6, Execs=   88, TotalCpuMs=   612, AvgCpuMs=6.95, Reads=  4_410, Writes=   0 },
+                new() { Name="sp_help_jobcount",             Kind="StoredProc", Statements= 2, Execs=   44, TotalCpuMs=   141, AvgCpuMs=3.21, Reads=    220, Writes=   0 },
+            },
+            "WideWorldImporters" => new()
+            {
+                new() { Name="Sales.usp_GetCustomerOrders",  Kind="StoredProc", Statements= 9, Execs= 1_822, TotalCpuMs=12_415, AvgCpuMs=6.81, Reads=611_892, Writes=12_410 },
+                new() { Name="Warehouse.fn_StockBalance",    Kind="ScalarFn",   Statements= 1, Execs=12_410, TotalCpuMs= 5_811, AvgCpuMs=0.47, Reads=212_044, Writes=     0 },
+                new() { Name="Sales.usp_RecalculateTotals",  Kind="StoredProc", Statements= 6, Execs=    98, TotalCpuMs= 2_011, AvgCpuMs=20.5, Reads= 88_440, Writes=70_009 },
+                new() { Name="Reporting.fn_DateRange",       Kind="InlineFn",   Statements= 1, Execs= 6_220, TotalCpuMs=   720, AvgCpuMs=0.12, Reads= 12_440, Writes=     0 },
+                new() { Name="Sales.tr_OrderInsert",         Kind="Trigger",    Statements= 4, Execs=    90, TotalCpuMs=   350, AvgCpuMs=3.89, Reads=  1_890, Writes=   720 },
+            },
+            "AdventureWorks" => new()
+            {
+                new() { Name="HumanResources.usp_AdjustSalaries", Kind="StoredProc", Statements=4, Execs=148, TotalCpuMs=4_822, AvgCpuMs=32.6, Reads=200_115, Writes=4_140 },
+                new() { Name="Sales.fn_CommissionRate",          Kind="ScalarFn",   Statements=1, Execs=8_822, TotalCpuMs=2_915, AvgCpuMs=0.33, Reads=176_440, Writes=    0 },
+                new() { Name="Production.usp_ReorderPoint",      Kind="StoredProc", Statements=7, Execs=    52, TotalCpuMs=  998, AvgCpuMs=19.2, Reads= 35_122, Writes= 2_404 },
+            },
+            "ContosoSales" => new()
+            {
+                new() { Name="dbo.usp_LoadDailyFacts",  Kind="StoredProc", Statements=5, Execs=21,  TotalCpuMs=2_104, AvgCpuMs=100.2, Reads=72_204, Writes=2_011 },
+                new() { Name="dbo.fn_FxRate",           Kind="ScalarFn",   Statements=1, Execs=4_120, TotalCpuMs=  812, AvgCpuMs=0.20, Reads= 8_240, Writes=    0 },
+            },
+            "tempdb (adhoc)" => new()
+            {
+                new() { Name="ad-hoc batch #1",         Kind="Other", Statements=1, Execs=212, TotalCpuMs=441, AvgCpuMs=2.08, Reads=4_240, Writes=212 },
+                new() { Name="ad-hoc batch #2",         Kind="Other", Statements=1, Execs=180, TotalCpuMs=380, AvgCpuMs=2.11, Reads=3_600, Writes=120 },
+                new() { Name="ad-hoc batch #3",         Kind="Other", Statements=1, Execs=220, TotalCpuMs=267, AvgCpuMs=1.21, Reads=4_648, Writes=469 },
+            },
+            _ => new()
+        };
+    }
+}

@@ -1,0 +1,87 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@* ServerSelectorList — the open popover of ServerSelector: a filter box and the grouped rows.
+   All filter / keyboard / grouping logic is ServerSelectorModel (pure C#, ServerSelectorModelTests).
+   This component only raises its host's callbacks; it makes no write of its own. The host decides
+   what a pick means and gates it: in Global mode the host renders this list inside
+   <ShellGate Permission="execute_checks"> and its pick handler refuses a denied caller first. *@
+
+<div class="ss-popover" role="dialog" aria-label="Choose a server" @onkeydown:stopPropagation="true">
+    <input @ref="_input"
+           class="ss-filter"
+           type="text"
+           placeholder="Type to filter servers, environments or tags"
+           aria-label="Filter servers"
+           value="@Model.Filter"
+           @oninput="OnFilterInput"
+           @onkeydown="OnKeyDown" />
+    <ul class="ss-list" role="listbox">
+        @foreach (var row in Model.Rows)
+        {
+            if (row.Header != null)
+            {
+                <li class="ss-group" role="presentation">@row.Header</li>
+            }
+            else if (row.Item != null)
+            {
+                var item = row.Item;
+                var isActive = row.Index == Model.ActiveIndex;
+                var isSelected = IsSelected(item);
+                <li class="ss-option @(isActive ? "active" : "") @(isSelected ? "selected" : "") @(item.IsAll ? "ss-option-all" : "")"
+                    role="option"
+                    aria-selected="@(isSelected ? "true" : "false")"
+                    title="@item.Label"
+                    @onclick="() => OnPick.InvokeAsync(item)">
+                    @if (isSelected)
+                    {
+                        <i class="fa-solid fa-circle-check"></i>
+                    }
+                    <span class="ss-option-text">@item.Label</span>
+                </li>
+            }
+        }
+        @if (Model.Visible.Count == 0)
+        {
+            <li class="ss-nomatch" role="presentation">No server matches "@Model.Filter"</li>
+        }
+    </ul>
+</div>
+
+@code {
+    /// <summary>The model the host owns (filter text, highlighted row).</summary>
+    [Parameter, EditorRequired] public ServerSelectorModel Model { get; set; } = default!;
+
+    /// <summary>True for the item(s) the host has selected.</summary>
+    [Parameter] public Func<ServerSelectorItem, bool> IsSelected { get; set; } = _ => false;
+
+    /// <summary>Raised with the clicked or Enter-picked item. The host gates it.</summary>
+    [Parameter] public EventCallback<ServerSelectorItem> OnPick { get; set; }
+
+    /// <summary>Raised on Escape.</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ElementReference _input;
+
+    private void OnFilterInput(ChangeEventArgs e) => Model.SetFilter(e.Value?.ToString());
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        switch (Model.OnKey(e.Key))
+        {
+            case ServerSelectorKeyAction.Pick when Model.Active != null:
+                await OnPick.InvokeAsync(Model.Active);
+                break;
+            case ServerSelectorKeyAction.Close:
+                await OnClose.InvokeAsync();
+                break;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Blazor's own ElementReference.FocusAsync, no app JS: typing filters at once.
+        if (firstRender)
+        {
+            try { await _input.FocusAsync(); } catch { /* prerender / static render: nothing to focus */ }
+        }
+    }
+}

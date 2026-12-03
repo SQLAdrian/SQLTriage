@@ -1,0 +1,141 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using SQLTriage.Data
+@using SQLTriage.Data.Services.Licensing
+@using Microsoft.AspNetCore.Components
+@inject IBundleAccessor Bundle
+@inject CheckRepositoryService CheckRepo
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject UserSettingsService UserSettings
+@implements IDisposable
+
+@* Two placements, one component (lane ui-banner-tour-overlap, 2026-10-12): the shell renders this
+   once inside .page-notices (the full-width "Not Activated" banner) and once in the header with
+   HeaderPill="true" (the Free-tier pill, in flow beside the gear). Each instance renders only its
+   own placement, so neither can draw over the other or under the sticky toolbar. *@
+@if (!HeaderPill && !Bundle.IsUnlocked)
+{
+    <div class="free-state-banner free-state-banner--not-activated" role="alert" aria-live="assertive">
+        <span class="free-state-banner-icon">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+        </span>
+        <span class="free-state-banner-text">
+            <strong>Bundle not loaded.</strong>
+            SQLTriage couldn't decrypt either the Full or Free bundle on startup —
+            pages that need check definitions, framework mappings, or governance
+            weights will appear blank. Check the app log for the underlying error,
+            then re-install, or review the bundle settings.
+        </span>
+        <button class="free-state-banner-link" @onclick="GoToSettings" title="Open Settings">
+            Settings &rarr;
+        </button>
+    </div>
+}
+else if (HeaderPill && Bundle.IsUnlocked && Bundle.Tier == Tier.Free)
+{
+    @* The service-tier borrow (2026-11-10): beside a VERIFIED host of this install that runs the Full audit, the pill
+       says so instead of pointing at Settings. A label only: this window's own audits, checks and gates are unchanged.
+       The sentence comes from ServiceTierCopy through BorrowedPillText, this pill's one read of the borrow (on the
+       allow-list of the reader census named at HostRole.DecideBorrow). Rows: DesktopDefersRenderTests. *@
+    @if (BorrowedPillText(Bundle, CheckRepo) is { } hostPill)
+    {
+        <div class="free-state-banner free-state-banner--compact" role="status" aria-live="polite" data-host-role="service-tier">
+            <span class="free-state-banner-icon" title="@hostPill">
+                <i class="fa-solid fa-server"></i>
+            </span>
+            <span class="visually-hidden">@hostPill</span>
+        </div>
+    }
+    else
+    {
+        @* Compact top-right pill, full builds only (the copy lives in
+           FullAuditUpsellPill, a never-ship component, so this shipping source stays
+           neutral). The orange variant above stays full-width for ALL builds because
+           that state means the app is broken until fixed. BuildModules const must be
+           ALONE in the @if so Roslyn prunes the branch in community builds. *@
+        @if (BuildModules.Premium)
+        {
+            <FullAuditUpsellPill />
+        }
+    }
+}
+
+@code {
+    /// <summary>True for the header instance: it renders ONLY the Free-tier pill and skips the
+    /// once-per-shell catalog work below, which the .page-notices instance already does.</summary>
+    [Parameter] public bool HeaderPill { get; set; }
+
+    /// <summary>The pill's sentence beside a verified host whose tier this Free window may show, else null (the own pill
+    /// renders). <paramref name="checks"/> gives this window's OWN loaded check count for the sentence, read only when there
+    /// is a borrow. The hidden-instance count is gone: the free edition hides no instance (lane
+    /// bundle-community-public-download A7).</summary>
+    internal static string? BorrowedPillText(IBundleAccessor? bundle, CheckRepositoryService? checks)
+        => HostRole.BorrowedServiceTier(FullTierGate.Evaluate(bundle), out var hostKind) is { } hostTier
+            ? ServiceTierCopy.PillText(hostTier, hostKind, checks?.GetEnabledChecks().Count ?? 0) : null;
+
+    /// <summary>H2: the pill follows the host (HostRole.StateChanged fires when the verified host's tier changes).</summary>
+    protected override void OnInitialized()
+    {
+        HostRole.StateChanged += OnHostStateChanged;
+        // D12 (gate-r2 G2-1): the count line follows server-list edits at the next navigation, as the selector line
+        // recounts when it opens. Header instance only; the handler only re-renders.
+        if (HeaderPill) Nav.LocationChanged += OnLocationChanged;
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+        => OnHostStateChanged();
+
+    private void OnHostStateChanged()
+    {
+        try { _ = InvokeAsync(StateHasChanged).ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted); }
+        catch (Exception) { /* the renderer is gone: Dispose unsubscribes */ }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (UserSettings.GetFastAppLoad()) await Task.Yield();
+        Bundle.BundleStateChanged += OnBundleStateChanged;
+        if (HeaderPill) return;
+
+        // The banner can render before any page has loaded the check catalog.
+        // Load it once (idempotent — skipped if already populated) so the
+        // free-tier check count is accurate wherever the banner appears.
+        if (CheckRepo.Checks.Count == 0)
+        {
+            await CheckRepo.LoadChecksAsync();
+            StateHasChanged();
+        }
+
+        // Cache the REAL enabled-check count for the pre-Blazor boot splash
+        // (loader.css boot log). This is the only honest source — working,
+        // non-error, enabled YAMLs — so the splash never shows a fabricated
+        // number. Read back by the loader script in index.html on next launch.
+        await CacheCheckCountForLoaderAsync();
+    }
+
+    private async Task CacheCheckCountForLoaderAsync()
+    {
+        try
+        {
+            var n = CheckRepo.GetEnabledChecks().Count;
+            if (n > 0)
+                await JS.InvokeVoidAsync("localStorage.setItem", "clippy.checkCount", n.ToString());
+        }
+        catch { /* JS not ready / server mode — splash falls back to "audit" */ }
+    }
+
+    // The Full Audit tab, not bare /settings: this button is pressed BECAUSE a bundle did not load,
+    // and the sentence saying which fact was wrong renders on that tab alone. A community build
+    // has no such tab and falls back to General, which is where this button used to land.
+    private void GoToSettings() => Nav.NavigateTo(SQLTriage.Pages.Settings.FullAuditTabUrl);
+
+    private void OnBundleStateChanged(object? sender, EventArgs e)
+        => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Bundle.BundleStateChanged -= OnBundleStateChanged;
+        HostRole.StateChanged -= OnHostStateChanged;
+        Nav.LocationChanged -= OnLocationChanged;
+    }
+}

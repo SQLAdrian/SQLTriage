@@ -1,0 +1,157 @@
+@* In the name of God, the Merciful, the Compassionate *@
+@*
+    The Full Diagnostics confirm step (lane service-first-u8-stage2b, rulings R3/R4, critics B-13, C-07, C-08).
+    INV-8q: on /fullaudit no script reaches DiagnosticScriptRunner.ExecuteScriptAsync except through a *Confirmed method,
+    and those run only from this component's "Install and run" (guard: FullAuditEntryPointCensusTests, IL).
+    INV-8d: every sentence is RawDiagnosticsDisclosure.DescribeForConfirm, computed from the script files and the
+    embedded footprint, never typed here. INV-8m: the clean-up box starts at !KeepProcedures on every open and whenever
+    Disclosure changes (NextTick); the page passes the one Keep setting (UserSettingsService.GetKeepDiagnosticProcedures,
+    default true, so the box starts UNTICKED unless the operator turned Keep off). Guards: FullAuditConfirmRenderTests
+    (render for both Keep values, the tick truth table, handlers, IL binding).
+    CLIENT-VISIBLE text (title, box label, buttons): Adrian approves the wording (builder/dialog-text.txt).
+*@
+@using SQLTriage.Data.Services
+
+<div class="fa-modal-backdrop" @onclick="Cancel">
+    <div class="fa-modal fd-confirm" @onclick:stopPropagation role="dialog" aria-modal="true" aria-labelledby="fd-confirm-title" tabindex="-1" @ref="_dialog">
+        <div class="fa-modal-header">
+            <i class="fa-solid fa-triangle-exclamation fd-confirm-icon"></i>
+            <h3 id="fd-confirm-title" class="fd-confirm-title">@Title</h3>
+        </div>
+        <div class="fa-modal-body">
+            @if (ServerNames is { Count: > 0 })
+            {
+                <ul class="fd-confirm-servers">
+                    @foreach (var s in ServerNames)
+                    {
+                        <li>@s</li>
+                    }
+                </ul>
+            }
+            @if (!string.IsNullOrEmpty(RunModeNote))
+            {
+                <div class="fd-confirm-note">@RunModeNote</div>
+            }
+            <div class="fd-confirm-text">
+                @foreach (var line in BodyLines)
+                {
+                    <div class="@(line.StartsWith("- ", StringComparison.Ordinal) ? "fd-confirm-item" : "fd-confirm-line")">@line</div>
+                }
+            </div>
+            <label class="fd-confirm-cleanup">
+                <input type="checkbox" checked="@_tick" @onchange="OnTickChanged" />
+                <span>@RawDiagnosticsDisclosure.CleanupCheckboxLabel</span>
+            </label>
+            <label class="fd-confirm-cleanup">
+                <input type="checkbox" checked="@_reinstallTick" @onchange="OnReinstallTickChanged" />
+                <span>@RawDiagnosticsDisclosure.ReinstallCheckboxLabel</span>
+            </label>
+            @if (_reinstallTick)
+            {
+                <div class="fd-confirm-note">@RawDiagnosticsDisclosure.ReinstallLine</div>
+            }
+        </div>
+        <div class="fa-modal-footer">
+            <button class="btn btn-secondary" @onclick="Cancel">Cancel</button>
+            <button class="btn btn-warning" @onclick="InstallAndRun">Install and run</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    /// <summary>What the selected scripts will change (RawDiagnosticsDisclosure.ForSelected).</summary>
+    [Parameter] public IReadOnlyList<ScriptDisclosure> Disclosure { get; set; } = Array.Empty<ScriptDisclosure>();
+
+    /// <summary>One server's name, or "&lt;n&gt; servers" for Run All (C-07).</summary>
+    [Parameter] public string ServerName { get; set; } = "";
+
+    /// <summary>Run All only: the servers, one per line (C-07).</summary>
+    [Parameter] public IReadOnlyList<string>? ServerNames { get; set; }
+
+    /// <summary>Run All only: the parallel / sequential note (<see cref="RunAllNote"/>).</summary>
+    [Parameter] public string? RunModeNote { get; set; }
+
+    /// <summary>Raised ONLY by "Install and run"; the bool is the clean-up tick.</summary>
+    [Parameter] public EventCallback<bool> OnInstallAndRun { get; set; }
+
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    /// <summary>The Keep setting (INV-FP2, UserSettingsService.GetKeepDiagnosticProcedures): the clean-up box starts at
+    /// !KeepProcedures. Default true, so a caller that passes nothing gets an unticked box.</summary>
+    [Parameter] public bool KeepProcedures { get; set; } = true;
+
+    /// <summary>UserSettingsService.GetReinstallDiagnosticProcedures: the reinstall box starts at this. Default false.</summary>
+    [Parameter] public bool ReinstallProcedures { get; set; }
+
+    /// <summary>Told the reinstall tick just before OnInstallAndRun, so the page's run reads it.</summary>
+    [Parameter] public Action<bool>? ReinstallChoice { get; set; }
+
+    private bool _tick;
+    private bool _reinstallTick;
+    private object? _lastDisclosure;
+    private bool _opened;
+    private string _text = "";
+
+    private ElementReference _dialog;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                await _dialog.FocusAsync();
+            }
+            catch (InvalidOperationException)
+            {
+                // HtmlRenderer or prerendering with no JS runtime
+            }
+            catch (Microsoft.JSInterop.JSDisconnectedException)
+            {
+                // Circuit disconnected during render
+            }
+            catch (TaskCanceledException)
+            {
+                // Render/navigation canceled
+            }
+        }
+    }
+
+    private string Title => _text.Split('\n')[0];
+    private IEnumerable<string> BodyLines => _text.Split('\n').Skip(1);
+
+    /// <summary>
+    /// The clean-up tick rule (INV-8m, C-08 b, INV-FP2): !keep when the dialog opens and whenever Disclosure changes
+    /// reference; otherwise what the operator set. Unit-tested as a truth table in FullAuditConfirmRenderTests.
+    /// </summary>
+    internal static bool NextTick(bool current, object? previousDisclosure, object? newDisclosure, bool opening, bool keep) =>
+        (opening || !ReferenceEquals(previousDisclosure, newDisclosure)) ? !keep : current;
+
+    /// <summary>The Run All note (the lines of the old parallel modal, moved here so the dialog renders them, C-07).</summary>
+    public static string RunAllNote(bool parallel, int serverCount) => parallel
+        ? $"Running audit scripts across all {serverCount} servers simultaneously may improve overall completion time but will place "
+          + "concurrent load on each server and on this host. This may impact the underlying infrastructure's performance in large environments."
+        : $"Run audit scripts across all {serverCount} servers one at a time, in order. Each server completes before the next begins.";
+
+    protected override void OnParametersSet()
+    {
+        _tick = NextTick(_tick, _lastDisclosure, Disclosure, opening: !_opened, keep: KeepProcedures);
+        _reinstallTick = NextTick(_reinstallTick, _lastDisclosure, Disclosure, opening: !_opened, keep: !ReinstallProcedures);
+        _opened = true;
+        _lastDisclosure = Disclosure;
+        _text = RawDiagnosticsDisclosure.DescribeForConfirm(Disclosure, ServerName);
+    }
+
+    private void OnTickChanged(ChangeEventArgs e) => _tick = e.Value is bool b && b;
+
+    private void OnReinstallTickChanged(ChangeEventArgs e) => _reinstallTick = e.Value is bool b && b;
+
+    /// <summary>The only member that raises OnInstallAndRun (C-08 d).</summary>
+    private Task InstallAndRun()
+    {
+        ReinstallChoice?.Invoke(_reinstallTick);
+        return OnInstallAndRun.InvokeAsync(_tick);
+    }
+
+    private Task Cancel() => OnCancel.InvokeAsync();
+}

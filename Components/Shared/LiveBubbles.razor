@@ -1,0 +1,75 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@*
+    The live timeline's bubbles for the sample on show (lane live-sessions-timeline-bubbles, step 3, small build; meta
+    evidence/live-sessions-timeline-2026-11-19/BRIEF-step3-live-timeline-bubbles.md, section 4.1). Parameters only: it
+    injects no service (RbacComponentGateCensusTests.InertInteractiveComponents) and reads nothing but the sample it is
+    given (B1). Every shape, place and text comes from LiveBubbleLayout (pure, invariant culture, pinned by
+    LiveBubbleLayoutTests and LiveLaneGeometryTests' X7 walk). SVG with classes only and the DEFAULT aspect ratio, so circles
+    stay round: no style attribute, no fill or stroke attribute, no number formatted here; the colours are in
+    wwwroot/css/SessionsTimeline.css (the hatch is the lanes' one pattern, live-hatch-idletran). A click on a bubble or a
+    strip chip raises OnSelect with the key built from Sample.Rows[RowIndex] (S5); the page holds the selection.
+*@
+
+<div class="live-bubbles">
+    <div class="live-lane-title">Sessions in this sample <span class="live-lane-scale">(CPU a second against reads a second)</span></div>
+    @if (!_shape.HasData)
+    {
+        <p class="timeline-note">@_shape.EmptyText</p>
+    }
+    else
+    {
+        <svg class="live-bubble-plot" viewBox="@_shape.ViewBox" role="img" aria-label="Working sessions by CPU and reads in the sample on show">
+            @foreach (var g in _shape.Guides)
+            {
+                <line class="@g.Class" x1="@g.X1" y1="@g.Y1" x2="@g.X2" y2="@g.Y2" />
+            }
+            @foreach (var t in _shape.Labels)
+            {
+                @* The <g> keeps the SVG text element out of Razor's transition position, where <text> is Razor's own tag. *@
+                <g><text class="@t.Class" x="@t.X" y="@t.Y">@t.Text</text></g>
+            }
+            @foreach (var l in _shape.Links)
+            {
+                <line class="@l.Class" x1="@l.X1" y1="@l.Y1" x2="@l.X2" y2="@l.Y2" />
+            }
+            @foreach (var b in _shape.Bubbles)
+            {
+                var rowIndex = b.RowIndex;
+                <g @key="b.Key">
+                    <circle class="@b.Class" cx="@b.Cx" cy="@b.Cy" r="@b.R" @onclick="() => OnBubbleClick(rowIndex)"><title>@b.Title</title></circle>
+                </g>
+            }
+        </svg>
+        <div class="live-bubble-strip">
+            <span class="live-bubble-count">@_shape.SleepingText</span>
+            <span class="live-bubble-count">@_shape.HoldingText</span>
+            @foreach (var c in _shape.Holders)
+            {
+                var rowIndex = c.RowIndex;
+                <button class="live-bubble-chip@(c.Selected ? " live-bubble-chip-selected" : "")" @onclick="() => OnBubbleClick(rowIndex)">@c.Text</button>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>The sample on show (the page's Shown: the pinned one, or the live one). Read only (B6).</summary>
+    [Parameter] public LiveSample? Sample { get; set; }
+
+    /// <summary>The page's selected session, or null. Only rings its bubble or chip.</summary>
+    [Parameter] public LiveSessionKey? Selected { get; set; }
+
+    /// <summary>A click on a bubble or a strip chip, with the session's key. The page selects it from memory (B1).</summary>
+    [Parameter] public EventCallback<LiveSessionKey> OnSelect { get; set; }
+
+    private LiveBubblesShape _shape = LiveBubbleLayout.Build(null);
+
+    protected override void OnParametersSet() => _shape = LiveBubbleLayout.Build(Sample, Selected);
+
+    private Task OnBubbleClick(int rowIndex)
+    {
+        if (Sample is not { } s || rowIndex < 0 || rowIndex >= s.Rows.Count) return Task.CompletedTask;   // a placeholder has no row
+        var row = s.Rows[rowIndex];
+        return OnSelect.InvokeAsync(new LiveSessionKey(row.Session.SessionId, row.Session.LoginTime));
+    }
+}

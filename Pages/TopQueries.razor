@@ -1,0 +1,607 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@page "/query-drilldown"
+@using SQLTriage.Data
+@using SQLTriage.Data.Models
+@using SQLTriage.Data.Services
+@using SQLTriage.Data.Services.QueryContext
+@inject ServerConnectionManager ConnectionManager
+@inject QueryContextService QueryContext
+@inject QueryStoreRuntimeStatsReader QueryStoreTrend
+@implements IDisposable
+@inject NavigationManager Nav
+@inject AppUserState UserState
+@inject Microsoft.Extensions.Logging.ILogger<TopQueries> Logger
+
+@* Lane query-centric-drilldown (2026-10-14). Every visible string is a QueryContextText constant; every join is
+   QueryContextService's (I1). The page only picks what to show. *@
+
+<PageTitle>@QueryContextText.BrowserTitle</PageTitle>
+
+<div class="bf-page">
+    <div class="page-header">
+        <div>
+            <h2><i class="fa-solid fa-magnifying-glass-chart"></i> @QueryContextText.PageTitle</h2>
+            <p class="page-description">@QueryContextText.PageDescription</p>
+        </div>
+    </div>
+
+    <div class="bf-filter-bar">
+        <div class="bf-filter-field">
+            <label>@QueryContextText.ServerLabel</label>
+            <select class="bf-select" value="@Server" @onchange="OnServerPicked">
+                <option value="">@QueryContextText.ServerPlaceholder</option>
+                @foreach (var s in _servers.Select(x => x.Server).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    <option value="@s">@s</option>
+                }
+            </select>
+        </div>
+        <div class="bf-filter-field">
+            <label>@QueryContextText.SortLabel</label>
+            <select class="bf-select" value="@((int)_sort)" @onchange="OnSortPicked">
+                <option value="0">@QueryContextText.SortCpu</option>
+                <option value="1">@QueryContextText.SortDuration</option>
+                <option value="2">@QueryContextText.SortReads</option>
+                <option value="3">@QueryContextText.SortExecutions</option>
+            </select>
+        </div>
+        <div class="bf-filter-actions">
+            <button class="btn btn-secondary" @onclick="ReloadAsync" disabled="@(_busy || string.IsNullOrEmpty(Server))">
+                <i class="fa-solid fa-rotate"></i> @QueryContextText.Refresh
+            </button>
+        </div>
+    </div>
+
+    @if (string.IsNullOrWhiteSpace(Server))
+    {
+        <div class="bf-empty">@QueryContextText.PickServer</div>
+    }
+    else if (_busy)
+    {
+        <div class="bf-loading">@QueryContextText.Loading</div>
+    }
+    else if (_error is not null)
+    {
+        <div class="bf-empty">@_error</div>
+    }
+    else if (_result is not null)
+    {
+        @if (Hash is not null)
+        {
+            <p><a href="@QueryContextLinks.ForServer(Server)">@QueryContextText.BackToList</a></p>
+            var one = _result.Queries.FirstOrDefault();
+            @if (one is null)
+            {
+                <div class="bf-empty">@QueryContextText.QueryNotFound</div>
+            }
+            else
+            {
+                @QueryView(one)
+            }
+        }
+        else
+        {
+            var shown = string.IsNullOrWhiteSpace(Table) ? _result.Queries : _result.Queries.Where(q => q.Touches(Table)).ToList();
+            @if (!string.IsNullOrWhiteSpace(Table))
+            {
+                <p>@QueryContextText.TableFilterPrefix<strong>@Table</strong>. <a href="@QueryContextLinks.ForServer(Server)">@QueryContextText.ClearFilter</a></p>
+                @if (shown.Count == 0)
+                {
+                    <div class="bf-empty">@QueryContextText.TableFilterNone</div>
+                }
+                else
+                {
+                    var onTable = shown.SelectMany(q => q.MissingIndexes)
+                                       .Where(m => string.Equals(m.Target, Table, StringComparison.OrdinalIgnoreCase)).ToList();
+                    @if (onTable.Count > 0)
+                    {
+                        <h4>@QueryContextText.SectionMissing</h4>
+                        @MissingList(onTable)
+                    }
+                }
+            }
+            @if (_result.LeftOut is not null)
+            {
+                <p class="bf-count">@MonitoringStatementRule.Headline: @string.Format(System.Globalization.CultureInfo.CurrentCulture, QueryContextText.LeftOutFormat, _result.LeftOut.Statements.ToString("N0"), FormatMs(_result.LeftOut.CpuMs))</p>
+            }
+            @if (_result.Queries.Count == 0)
+            {
+                <div class="bf-empty">@QueryContextText.NoRows</div>
+            }
+            else if (shown.Count > 0)
+            {
+                // K14 (T3-R11; census CappedHistoryReadCensusTests): a stored-history read that reached its cap says so,
+                // and the counts it feeds read "at least N" (QueryContextRender.Counts).
+                @if (QueryContextRender.HistoryCapNote(_result) is string capNote)
+                {
+                    <p class="bf-count">@capNote</p>
+                }
+                <table class="bf-table">
+                    <thead>
+                        <tr>
+                            <th>@QueryContextText.ColQuery</th>
+                            <th>@QueryContextText.ColDatabase</th>
+                            <th>@QueryContextText.ColExecutions</th>
+                            <th>@QueryContextText.ColCpu</th>
+                            <th>@QueryContextText.ColTrend</th>
+                            <th>@QueryContextText.ColDuration</th>
+                            <th>@QueryContextText.ColReads</th>
+                            <th>@QueryContextText.ColBlocking</th>
+                            <th>@QueryContextText.ColMissing</th>
+                            <th>@QueryContextText.ColWarnings</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var q in shown)
+                        {
+                            <tr>
+                                <td class="bf-sql-cell">
+                                    <span class="bf-sql-excerpt">@CodeHotspotsService.ShortNameForDelta(q.Row.StatementText)</span>
+                                    @{ var openHref = QueryContextLinks.ForQuery(Server, q.Row.QueryHash, q.Row.DbId); }
+                                    @if (openHref is not null)
+                                    {
+                                        <a class="bf-plan-btn" href="@openHref">@QueryContextText.Open</a>
+                                    }
+                                </td>
+                                <td>@q.Row.Database</td>
+                                <td>@q.Row.Executions.ToString("N0")</td>
+                                <td>@FormatMs(q.Row.TotalCpuMs)</td>
+                                <td>@TrendCell(q)</td>
+                                <td>@FormatMs(q.Row.TotalElapsedMs)</td>
+                                <td>@q.Row.Reads.ToString("N0")</td>
+                                <td>@QueryContextRender.Counts(q, _result)</td>
+                                <td>@MissingCell(q)</td>
+                                <td>@WarningCell(q)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+    }
+</div>
+
+@code {
+    [Parameter, SupplyParameterFromQuery(Name = "server")] public string? Server { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "table")] public string? Table { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "hash")] public string? Hash { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "db")] public int? Db { get; set; }
+
+    private List<(ServerConnection Conn, string Server)> _servers = new();
+    private TopQuerySort _sort = TopQuerySort.Cpu;
+    private TopQueriesResult? _result;
+    private bool _busy;
+    private string? _error;
+    private string? _loadedKey;
+
+    // Query Store trend (lane top-queries-s2-query-store-trend, I8): read AFTER the list renders, keyed to the read it
+    // belongs to, cancelled by the next read and when the user leaves. A cancelled read was superseded: it shows nothing.
+    private QueryStoreTrendResult? _trend;
+    private bool _trendLoading;
+    private string? _trendError;
+    private CancellationTokenSource? _trendCts;
+
+    protected override void OnInitialized()
+    {
+        _servers = ConnectionManager.GetEnabledConnections()
+            .SelectMany(c => c.GetServerList().Select(s => (c, s)))
+            .ToList();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // The table filter narrows rows already read; only the server, the query and the ranking need a new read.
+        var key = $"{Server}|{Hash}|{Db}|{(int)_sort}";
+        if (key == _loadedKey) return;
+        // Gate F1 (2026-10-16): the static prerender pass holds the HTTP response until this method finishes and is then
+        // thrown away, so reading here would read the plan cache and Query Store twice per view and delay the first byte.
+        // Skip the read on that pass only (DashboardInitGate's one guarded RendererInfo read: it throws in the WPF
+        // BlazorWebView, where null means "load"); the interactive circuit reads once.
+        if (DashboardInitGate.IsStaticPrerenderPass(DashboardInitGate.TryReadRendererFacts(
+                () => new DashboardInitGate.RendererFacts(RendererInfo.IsInteractive, RendererInfo.Name))))
+        {
+            _busy = !string.IsNullOrWhiteSpace(Server);
+            return;
+        }
+        _loadedKey = key;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var key = _loadedKey;   // gate F2: the trend belongs to the read this call started for, not to a later one
+        _trendCts?.Cancel();
+        _trendCts?.Dispose();
+        _trendCts = null;
+        _trend = null;
+        _trendError = null;
+        _trendLoading = false;
+        _result = null;
+        _error = null;
+        if (string.IsNullOrWhiteSpace(Server)) return;
+        var target = _servers.FirstOrDefault(s => string.Equals(s.Server, Server, StringComparison.OrdinalIgnoreCase));
+        if (target.Conn is null) { _error = QueryContextText.ServerNotFound; return; }
+        var hash = QueryContextLinks.ParseHash(Hash);
+        if (Hash is not null && (hash is null || Db is null)) { _result = new TopQueriesResult(); return; }
+        _busy = true;
+        try
+        {
+            _result = await QueryContext.GetTopQueriesAsync(target.Conn, target.Server, _sort, hash, hash is null ? null : Db);
+        }
+        catch (Exception ex)
+        {
+            _error = QueryContextText.ReadFailedPrefix + SafeErrorText.For(ex, UserState, Logger);
+        }
+        finally
+        {
+            _busy = false;
+        }
+        if (_result is { Queries.Count: > 0 } && key is not null && key == _loadedKey)
+        {
+            // I8: the list never waits for the trend. Render it now, then read Query Store.
+            _trendLoading = true;
+            StateHasChanged();
+            await LoadTrendAsync(target.Conn, target.Server, _result, key);
+        }
+    }
+
+    private async Task LoadTrendAsync(ServerConnection conn, string server, TopQueriesResult result, string key)
+    {
+        var cts = new CancellationTokenSource();
+        _trendCts = cts;
+        var ct = cts.Token;   // K5: the token this read uses, captured before the await (the field is replaced by the next read)
+        try
+        {
+            var trend = await QueryStoreTrend.ReadAsync(conn, server, QueryStoreTrendWindow.EndingAt(DateTimeOffset.UtcNow),
+                result.Queries.Select(q => (q.Row.DbId, q.Row.QueryHash)), ct);
+            if (key != _loadedKey || cts.IsCancellationRequested) return;
+            _trend = trend;
+        }
+        // K5 (CancelledReadLoggedAsFailureCensusTests): a cancelled trend read is not a trend error.
+        catch (Exception ex) when (CancellationClassifier.IsCancelled(ex, ct))
+        {
+            CancellationClassifier.LogCoincident(Logger, ex);
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (key != _loadedKey || cts.IsCancellationRequested) return;
+            _trendError = QueryContextText.QsReadFailedPrefix + SafeErrorText.For(ex, UserState, Logger);   // never hides the list (I8)
+        }
+        finally
+        {
+            if (key == _loadedKey && !cts.IsCancellationRequested) _trendLoading = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _trendCts?.Cancel();
+        _trendCts?.Dispose();
+        _trendCts = null;
+    }
+
+    private async Task ReloadAsync()
+    {
+        _loadedKey = $"{Server}|{Hash}|{Db}|{(int)_sort}";
+        await LoadAsync();
+    }
+
+    private async Task OnSortPicked(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var v) && Enum.IsDefined(typeof(TopQuerySort), v)) _sort = (TopQuerySort)v;
+        await ReloadAsync();
+    }
+
+    private void OnServerPicked(ChangeEventArgs e) => Nav.NavigateTo(QueryContextLinks.ForServer(e.Value?.ToString()));
+
+    private static string FormatMs(double ms) => QueryContextText.FormatMs(ms);
+
+    /// <summary>The list's trend cell: the loading state, a named state with its sentence as the tooltip, or the hourly
+    /// CPU glyph (I6, I8).</summary>
+    private RenderFragment TrendCell(QueryJoin q) => __builder =>
+    {
+        if (_trendLoading)
+        {
+            <span class="bf-count">@QueryContextText.TrendLoading</span>
+            return;
+        }
+        if (_trendError is not null)
+        {
+            <span class="bf-na" title="@_trendError">@QueryContextText.QsShortReadFailed</span>
+            return;
+        }
+        if (_trend is null)
+        {
+            @QueryContextText.NotRead
+            return;
+        }
+        var (db, qt) = _trend.For(q.Row.DbId, q.Row.QueryHash);
+        if (db is null)
+        {
+            @QueryContextText.NotRead
+        }
+        else if (!db.IsRead)
+        {
+            <span class="bf-na" title="@QueryContextText.QsStateSentence(db)">@QueryContextText.QsStateShort(db.State)</span>
+        }
+        else if (qt is null || qt.NoHistory)
+        {
+            <span class="bf-na" title="@QueryContextText.QsNoHistorySentence(db.CaptureMode)">@QueryContextText.QsShortNoHistory</span>
+        }
+        else
+        {
+            <Sparkline Values="@QueryStoreTrendMap.HourlyCpuMs(_trend.Window, qt)" Width="120" Height="18" AriaLabel="@QueryContextText.TrendSparkAria" />
+            @if (db.State == QueryStoreDbState.ReadOnly)
+            {
+                <span class="bf-count" title="@QueryContextText.QsStateSentence(db)">@(" " + QueryContextText.QsShortReadOnly)</span>
+            }
+        }
+    };
+
+    /// <summary>The one-query view's trend: the chart, the interval table with plan ids, or the named state (I6).</summary>
+    private RenderFragment TrendView(QueryJoin q) => __builder =>
+    {
+        <div class="bf-section">
+            <h3>@QueryContextText.SectionTrend</h3>
+            <p class="bf-count">@QueryContextText.TrendWindowLabel</p>
+            @if (_trendLoading)
+            {
+                <div class="bf-loading">@QueryContextText.TrendLoading</div>
+            }
+            else if (_trendError is not null)
+            {
+                <p class="bf-na">@_trendError</p>
+            }
+            else if (_trend is not null)
+            {
+                var (db, qt) = _trend.For(q.Row.DbId, q.Row.QueryHash);
+                if (db is null)
+                {
+                    <p class="bf-na">@QueryContextText.QsDatabaseUnknown</p>
+                }
+                else if (!db.IsRead)
+                {
+                    <p class="bf-na">@QueryContextText.QsStateSentence(db)</p>
+                }
+                else
+                {
+                    if (db.State == QueryStoreDbState.ReadOnly)
+                    {
+                        <p class="bf-count">@QueryContextText.QsStateSentence(db)</p>
+                    }
+                    if (qt is null || qt.NoHistory)
+                    {
+                        <p class="bf-na">@QueryContextText.QsNoHistorySentence(db.CaptureMode)</p>
+                    }
+                    else
+                    {
+                        var hourly = QueryStoreTrendMap.ChartIsHourly(db, qt);
+                        var points = QueryStoreTrendMap.ChartPoints(_trend.Window, db, qt, QueryContextText.ColCpu);
+                        <TimeSeriesChart Title="@(hourly ? QueryContextText.TrendChartHourly : QueryContextText.TrendChartInterval)"
+                                         Data="@points" YAxisUnit="ms" Height="220"
+                                         TimezoneOffsetHours="@TimeZoneInfo.Local.GetUtcOffset(DateTime.Now).TotalHours" />
+                        var shown = qt.Intervals.Reverse().Take(TrendTableTop).ToList();
+                        <table class="bf-table">
+                            <thead>
+                                <tr>
+                                    <th>@QueryContextText.TrendColStart</th>
+                                    <th>@QueryContextText.ColExecutions</th>
+                                    <th>@QueryContextText.TrendColAvgDuration</th>
+                                    <th>@QueryContextText.ColCpu</th>
+                                    <th>@QueryContextText.ColReads</th>
+                                    <th>@QueryContextText.TrendColPlans</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var i in shown)
+                                {
+                                    <tr>
+                                        <td>@i.StartUtc.LocalDateTime.ToString("g")</td>
+                                        <td>@i.Executions.ToString("N0")</td>
+                                        <td>@FormatMs(i.AvgDurationMs)</td>
+                                        <td>@FormatMs(i.TotalCpuMs)</td>
+                                        <td>@i.LogicalReads.ToString("N0")</td>
+                                        <td>@PlanIdsText(i)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                        <p class="bf-count">@QueryContextText.TrendPlanNote</p>
+                        @if (qt.Intervals.Count > shown.Count)
+                        {
+                            <p class="bf-count">@string.Format(System.Globalization.CultureInfo.CurrentCulture, QueryContextText.TrendTableCapFormat, shown.Count, qt.Intervals.Count)</p>
+                        }
+                    }
+                    if (db.Truncated)
+                    {
+                        <p class="bf-count">@QueryContextText.TrendTruncated</p>
+                    }
+                }
+            }
+        </div>
+    };
+
+    /// <summary>The most intervals the one-query view's table lists, newest first.</summary>
+    private const int TrendTableTop = 200;
+
+    /// <summary>An interval's plan ids, a plan that first appears there marked (O3).</summary>
+    private static string PlanIdsText(QueryStoreInterval i) =>
+        string.Join(", ", i.PlanIds.Select(id => id.ToString(System.Globalization.CultureInfo.CurrentCulture)
+            + (i.NewPlanIds.Contains(id) ? QueryContextText.NewPlanMark : "")));
+
+    private static string MissingCell(QueryJoin q) =>
+        q.PlanState != PlanReadState.Read && q.MissingIndexes.Count == 0 ? QueryContextText.NotRead
+        : q.TopImpact is double top ? string.Format(System.Globalization.CultureInfo.CurrentCulture, QueryContextText.MissingCountFormat, q.MissingIndexes.Count, top)
+        : q.MissingIndexes.Count.ToString(System.Globalization.CultureInfo.CurrentCulture);
+
+    private static string WarningCell(QueryJoin q) =>
+        q.PlanState != PlanReadState.Read ? QueryContextText.NotRead : q.Warnings.Count.ToString(System.Globalization.CultureInfo.CurrentCulture);
+
+    private static string PlanStateText(PlanReadState s) => s switch
+    {
+        PlanReadState.NotInCache => QueryContextText.PlanNotInCache,
+        PlanReadState.TooLarge => QueryContextText.PlanTooLarge,
+        PlanReadState.Unreadable => QueryContextText.PlanUnreadable,
+        _ => "",
+    };
+
+    private static string SourceText(MissingIndexSource s) =>
+        s == MissingIndexSource.Plan ? QueryContextText.SourcePlan : QueryContextText.SourceQueryHash;
+
+    private RenderFragment MissingList(IReadOnlyList<QueryMissingIndex> list) => __builder =>
+    {
+        foreach (var m in list)
+        {
+            <div class="bf-section">
+                <p>
+                    <strong>@m.Target</strong>
+                    @if (m.ImpactPercent is double imp)
+                    {
+                        <span>@(" " + QueryContextText.Impact): @imp.ToString("N0")%</span>
+                    }
+                    <span class="bf-count">@(" " + QueryContextText.SourceLabel): @string.Join("; ", m.Sources.Select(SourceText))</span>
+                </p>
+                @if (m.Script.Ok)
+                {
+                    <pre class="bf-sql-full">@m.Script.Script!.Script</pre>
+                }
+                else
+                {
+                    <p class="bf-na">@QueryContextText.NoScriptPrefix@m.Script.RefusalText</p>
+                }
+            </div>
+        }
+    };
+
+    private RenderFragment QueryView(QueryJoin q) => __builder =>
+    {
+        <div class="bf-section">
+            <h3>@QueryContextText.SectionCost</h3>
+            <table class="bf-table">
+                <tbody>
+                    <tr><td>@QueryContextText.ColDatabase</td><td>@q.Row.Database</td></tr>
+                    <tr><td>@QueryContextText.QueryHashLabel</td><td>@q.Row.QueryHash</td></tr>
+                    <tr><td>@QueryContextText.StatementsInGroup</td><td>@q.Row.Statements.ToString("N0")</td></tr>
+                    <tr><td>@QueryContextText.ColExecutions</td><td>@q.Row.Executions.ToString("N0")</td></tr>
+                    <tr><td>@QueryContextText.ColCpu</td><td>@FormatMs(q.Row.TotalCpuMs)</td></tr>
+                    <tr><td>@QueryContextText.AvgCpu</td><td>@FormatMs(q.Row.AvgCpuMs)</td></tr>
+                    <tr><td>@QueryContextText.ColDuration</td><td>@FormatMs(q.Row.TotalElapsedMs)</td></tr>
+                    <tr><td>@QueryContextText.ColReads</td><td>@q.Row.Reads.ToString("N0")</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="bf-section">
+            <h3>@QueryContextText.SectionText</h3>
+            <pre class="bf-sql-full">@q.Row.StatementText</pre>
+        </div>
+        @TrendView(q)
+        if (q.PlanState != PlanReadState.Read)
+        {
+            <div class="bf-empty">@PlanStateText(q.PlanState)</div>
+        }
+        <div class="bf-section">
+            <h3>@QueryContextText.SectionMissing</h3>
+            @if (q.MissingIndexes.Count == 0 && q.PlanState == PlanReadState.Read)
+            {
+                <p class="bf-na">@QueryContextText.NoMissingIndexes</p>
+            }
+            @MissingList(q.MissingIndexes)
+            @if (!_result!.ByHashSupported)
+            {
+                <p class="bf-count">@QueryContextText.ByHashNotSupported</p>
+            }
+        </div>
+        <div class="bf-section">
+            <h3>@QueryContextText.SectionWarnings</h3>
+            @if (q.Warnings.Count == 0 && q.PlanState == PlanReadState.Read)
+            {
+                <p class="bf-na">@QueryContextText.NoWarnings</p>
+            }
+            <ul>
+                @foreach (var w in q.Warnings)
+                {
+                    <li><strong>@w.Where</strong>: @w.Text</li>
+                }
+            </ul>
+        </div>
+        <div class="bf-section">
+            <h3>@QueryContextText.SectionTables</h3>
+            @if (q.Tables.Count == 0 && q.PlanState == PlanReadState.Read)
+            {
+                <p class="bf-na">@QueryContextText.NoTables</p>
+            }
+            else if (q.Tables.Count > 0)
+            {
+                <p class="bf-count">@QueryContextText.TablesLinkHint</p>
+            }
+            <ul>
+                @foreach (var t in q.Tables)
+                {
+                    var href = QueryContextLinks.ForTable(Server, t.Qualified);
+                    <li>
+                        @if (href is not null)
+                        {
+                            <a href="@href" title="@QueryContextText.TableLinkTitle">@t.Qualified</a>
+                        }
+                        else
+                        {
+                            @t.Qualified
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+        <div class="bf-section">
+            <h3>@QueryContextText.SectionLocking</h3>
+            <p class="bf-count">@QueryContextText.WindowLabel</p>
+            @if (QueryContextRender.HistoryCapNote(_result!) is string historyCapNote)
+            {
+                <p class="bf-count">@historyCapNote</p>
+            }
+            @if (QueryContextRender.LockingEmptyNote(_result!.History, q.Deadlocks.Count, q.Blocking.Count, q.BlockingNow.Count, _result.HistoryCut) is string note)
+            {
+                <p class="bf-na">@note</p>
+            }
+            <ul>
+                @foreach (var d in q.Deadlocks)
+                {
+                    <li>
+                        <strong>@QueryContextText.DeadlockLabel</strong> @QueryContextRender.LocalTime(d.EventTime):
+                        @(d.Kind == InvolvementKind.Participant ? QueryContextText.Participant : QueryContextText.SameTable)@(QueryContextRender.MatchNote(d.MatchedBy) is string matchNote ? " (" + matchNote + ")" : "")@(d.Victim ? ", " + QueryContextText.RoleVictim : "")
+                        @if (d.Objects.Count > 0)
+                        {
+                            <span>@(" " + QueryContextText.OnObjectPrefix)@string.Join(", ", d.Objects)</span>
+                        }
+                    </li>
+                }
+                @foreach (var b in q.Blocking)
+                {
+                    <li>
+                        <strong>@QueryContextText.BlockingLabel</strong> @QueryContextRender.LocalTime(b.CapturedUtc):
+                        @(b.AsBlocker ? QueryContextText.RoleBlocker : QueryContextText.RoleBlocked) (@QueryContextText.MatchedByText), @b.DurationSeconds@QueryContextText.SecondsSuffix @b.WaitType
+                    </li>
+                }
+                @foreach (var n in q.BlockingNow)
+                {
+                    <li>
+                        <strong>@QueryContextText.BlockingNow</strong> (@QueryContextText.MatchedByHash):
+                        @if (n.IsBlocked)
+                        {
+                            @string.Format(System.Globalization.CultureInfo.CurrentCulture, QueryContextText.WaitingOnSessionFormat, n.BlockingSessionId, n.WaitType, n.WaitMs)
+                        }
+                        else
+                        {
+                            @string.Format(System.Globalization.CultureInfo.CurrentCulture, QueryContextText.BlockingSessionFormat, n.BlockingSessionId)
+                        }
+                    </li>
+                }
+            </ul>
+            <p class="bf-count">@QueryContextText.TableNotResolved</p>
+            @if (_result!.CurrentBlockingError is not null)
+            {
+                <p class="bf-na">@QueryContextText.CurrentBlockingUnread@_result.CurrentBlockingError</p>
+            }
+        </div>
+    };
+}

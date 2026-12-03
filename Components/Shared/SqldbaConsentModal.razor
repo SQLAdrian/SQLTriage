@@ -1,0 +1,80 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using SQLTriage.Data.Services.Licensing
+@*
+    The SQLDBA.ORG consent modal, moved out of Pages/Settings.razor (lane service-first-U6). Changed: the heading and
+    first sentence name no storage tier (a customer install uploads to the paid container; fix round 1, ruled words),
+    and one sentence says how long the data is kept, who reads it, and how to have it deleted. Two strings, chosen by the edition
+    (FullTierGate.Evaluate, the same key as SqldbaDefaultUpload.ContainerFor): Adrian's words, ruled 2026-09-29 (Q5-7 a)
+    and 2026-10-07 (answer 3), never reworded. W0-10's lifecycle rules delete at those ages. Census:
+    SettingsSqldbaDefaultRenderTests.
+    Inert by design: it injects no service, and Accept / Cancel only raise OnAccept / OnCancel; Pages/Settings.razor records the
+    consent behind its page gate. Listed in RbacComponentGateCensusTests.InertInteractiveComponents, and
+    TheInertListIsActuallyInert goes red if a service call lands here.
+*@
+
+@if (Visible)
+{
+    <div class="sqldba-consent-backdrop"
+         @onclick="OnCancel">
+        <div class="sqldba-consent-dialog"
+             @onclick:stopPropagation="true">
+            <div class="sqldba-consent-header">
+                <i class="fa-solid fa-cloud-arrow-up sqldba-consent-header-icon"></i>
+                <h3 class="sqldba-consent-title">Use SQLDBA.ORG Storage</h3>
+            </div>
+
+            <p class="sqldba-consent-lead">
+                This will configure Azure Blob Export to upload assessment data to the
+                <strong>SQLDBA.ORG</strong> storage account.
+            </p>
+
+            <div class="sqldba-consent-shared">
+                <p class="sqldba-consent-shared-heading">
+                    <i class="fa-solid fa-circle-info sqldba-consent-shared-icon"></i>
+                    Data shared with SQLDBA.ORG:
+                </p>
+                <ul class="sqldba-consent-shared-list">
+                    <li>Diagnostic data related to your SQL Server instances</li>
+                    <li>Server names, database names, and schema details</li>
+                    <li>Operational details related to your SQL instance(s)</li>
+                    <li>Health assessment, vulnerability assessment, and audit results</li>
+                </ul>
+                <p data-sqldba-retention class="sqldba-consent-retention">@RetentionFor(Edition)</p>
+            </div>
+
+            <p class="sqldba-consent-details">
+                <i class="fa-solid fa-shield-halved sqldba-consent-details-icon"></i>
+                Details about data processing and data security are available at
+                <a href="https://sqldba.org" target="_blank" class="sqldba-consent-link">sqldba.org</a>.
+            </p>
+
+            <div class="sqldba-consent-actions">
+                <button class="settings-btn" @onclick="OnCancel">Cancel</button>
+                <button class="settings-btn sqldba-consent-accept" @onclick="OnAccept">
+                    <i class="fa-solid fa-check sqldba-consent-accept-icon"></i> Accept &amp; Apply
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>A customer edition (<see cref="FullTierState.Available"/>): Adrian's Q5-7 words, narrowed by his 2026-10-08 ruling: uploaded files are kept 12 months, findings drawn from them until deleted on request.</summary>
+    internal const string PaidRetention =
+        "Uploaded files are kept 12 months. Findings drawn from them stay in SQLDBA.ORG's database until you ask for them to be deleted. Only Adrian Sullivan reads them. Ask the support address to delete them at any time.";
+
+    /// <summary>Every other edition: Adrian's sentence with his 90-day figure; only the age differs.</summary>
+    internal const string FreeRetention =
+        "Kept 90 days. Only Adrian Sullivan reads them. Deleted sooner on request to the support address.";
+
+    internal static string RetentionFor(FullTierState edition) =>
+        edition == FullTierState.Available ? PaidRetention : FreeRetention;
+
+    [Parameter] public bool Visible { get; set; }
+
+    /// <summary>The install's edition, read with FullTierGate.Evaluate: it picks the retention sentence.</summary>
+    [Parameter] public FullTierState Edition { get; set; }
+
+    [Parameter] public EventCallback OnAccept { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+}

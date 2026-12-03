@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "1.0", "name": "Critic probe-error ruleset", "version": "0.0.1",
+  "rules": [
+    { "id": "CriticDivZero", "itemType": "definition", "target": { "type": "Server" }, "tags": ["CriticProbe"],
+      "displayName": "critic: probe divides by zero", "description": "always errors", "message": "fired", "level": "High",
+      "condition": { "equal": ["@x", 0] }, "probes": ["CriticDivZeroProbe"] },
+    { "id": "CriticErrorLogInfoAsReadOnly", "itemType": "definition", "target": { "type": "Server" }, "tags": ["CriticProbe"],
+      "displayName": "critic: embedded ErrorLogInfo probe run as sqlt_vssblind", "description": "the embedded ErrorLogInfo query under a read-only login", "message": "fired", "level": "Low",
+      "condition": { "equal": ["@id", -1] }, "probes": ["CriticErrorLogInfoRO"] },
+    { "id": "CriticVssAsReadOnly", "itemType": "definition", "target": { "type": "Server" }, "tags": ["CriticProbe"],
+      "displayName": "critic: dm_os_sys_info as sqlt_vssblind", "description": "VIEW SERVER STATE read under a read-only login", "message": "fired", "level": "Medium",
+      "condition": { "equal": ["@cpu_count", -1] }, "probes": ["CriticVssRO"] },
+    { "id": "CriticControlOk", "itemType": "definition", "target": { "type": "Server" }, "tags": ["CriticProbe"],
+      "displayName": "critic: control probe that succeeds and does not fire", "description": "control", "message": "fired", "level": "High",
+      "condition": { "equal": ["@x", 1] }, "probes": ["CriticControlProbe"] }
+  ],
+  "probes": {
+    "CriticDivZeroProbe":   [ { "type": "SQL", "target": { "type": "Server" }, "implementation": { "query": "SELECT 1/0 AS x" } } ],
+    "CriticErrorLogInfoRO": [ { "type": "SQL", "target": { "type": "Server" }, "implementation": { "query": "EXECUTE AS LOGIN = N'sqlt_vssblind'; DECLARE @errorlogs TABLE ( id INT ,[date] NVARCHAR(256) ,size BIGINT ) INSERT INTO @errorlogs EXEC [master].sys.xp_enumerrorlogs; REVERT; SELECT * FROM @errorlogs" } } ],
+    "CriticVssRO":          [ { "type": "SQL", "target": { "type": "Server" }, "implementation": { "query": "EXECUTE AS LOGIN = N'sqlt_vssblind'; DECLARE @c INT; SELECT @c = cpu_count FROM sys.dm_os_sys_info; REVERT; SELECT @c AS cpu_count" } } ],
+    "CriticControlProbe":   [ { "type": "SQL", "target": { "type": "Server" }, "implementation": { "query": "SELECT 0 AS x" } } ]
+  }
+}

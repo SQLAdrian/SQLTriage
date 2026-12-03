@@ -1,0 +1,116 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@*
+    The busiest-statements panel (lane live-sessions-timeline-bubbles, step 3; meta
+    evidence/live-sessions-timeline-2026-11-19/BRIEF-step3-live-timeline-bubbles.md, sections "Top queries" to "Busiest
+    statements: Adrian's cost ruling", critic rulings T7, T20, Z-TQ1). Parameters only: it injects no service
+    (RbacComponentGateCensusTests.InertInteractiveComponents) and reads nothing on its own (TQ1). The page holds the state
+    (View) in memory and does every read: the two window buttons raise ONE EventCallback<int> (the window in seconds, Z-TQ1
+    point 4), the confirm's Read raises OnConfirm, both Cancels raise OnCancel, a row's Plan raises OnPlan with the row's
+    index. The sort buttons only change this component's own order. Every word and number comes from
+    LiveCardText.TopQueries (invariant culture, row TQ-13); classes only (wwwroot/css/SessionsTimeline.css). It draws no SVG,
+    so LiveLaneGeometryTests' U6 tripwire does not read it (T20).
+*@
+
+<div class="live-tq" role="region" aria-label="@_shape.Heading">
+    <h4>@_shape.Heading</h4>
+    <div class="live-tq-buttons">
+        <button class="toolbar-btn" @onclick="() => OnWindow.InvokeAsync(60)">Last 1 min</button>
+        <button class="toolbar-btn" @onclick="() => OnWindow.InvokeAsync(300)">Last 5 min</button>
+        @if (_shape.Busy)
+        {
+            <button class="toolbar-btn" @onclick="() => OnCancel.InvokeAsync()">Cancel</button>
+        }
+    </div>
+    @if (_shape.Status.Length > 0)
+    {
+        <p class="live-card-note">@_shape.Status</p>
+    }
+    @if (_shape.ShowConfirm)
+    {
+        <div class="live-tq-confirm">
+            <span>@_shape.ConfirmText</span>
+            <button class="toolbar-btn" @onclick="() => OnConfirm.InvokeAsync()">Read</button>
+            <button class="toolbar-btn" @onclick="() => OnCancel.InvokeAsync()">Cancel</button>
+        </div>
+    }
+    @if (_shape.Rows.Count > 0)
+    {
+        <div class="live-tq-sort">
+            <span class="toolbar-label">Order by:</span>
+            @foreach (var s in _shape.Sorts)
+            {
+                var key = s.Key;
+                <button class="toolbar-btn @(s.Active ? "active" : "")" @onclick="() => SortBy(key)">@s.Label</button>
+            }
+        </div>
+        <div class="timeline-table-scroll">
+            <table class="live-tq-table">
+                <thead>
+                    <tr>
+                        @foreach (var c in _shape.Columns)
+                        {
+                            <th>@c</th>
+                        }
+                        <th>Plan</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in _shape.Rows)
+                    {
+                        var index = row.Index;
+                        <tr>
+                            <td class="live-tq-statement" title="@row.StatementTitle">@row.Statement</td>
+                            @foreach (var cell in row.Cells)
+                            {
+                                <td>@cell</td>
+                            }
+                            <td>
+                                @if (row.CanPlan)
+                                {
+                                    <button class="toolbar-btn" disabled="@row.PlanBusy" @onclick="() => OnPlan.InvokeAsync(index)">Plan</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    @if (_shape.PlanStatus.Length > 0)
+    {
+        <p class="live-card-note">@_shape.PlanStatus</p>
+    }
+    @foreach (var n in _shape.Notes)
+    {
+        <p class="live-card-note">@n</p>
+    }
+    @foreach (var c in _shape.Costs)
+    {
+        <div class="live-card-note">@c</div>
+    }
+</div>
+
+@code {
+    /// <summary>The page's busiest-statements state (memory only), or null when nothing was pressed.</summary>
+    [Parameter] public LiveTopQueriesView? View { get; set; }
+    /// <summary>Z-TQ1 point 4: a window button, with the window in seconds (60 or 300).</summary>
+    [Parameter] public EventCallback<int> OnWindow { get; set; }
+    /// <summary>Z-TQ1 point 2: the confirm's Read.</summary>
+    [Parameter] public EventCallback OnConfirm { get; set; }
+    /// <summary>Cancel (a window under way, or the confirm).</summary>
+    [Parameter] public EventCallback OnCancel { get; set; }
+    /// <summary>A row's Plan, with the row's index in the page's result.</summary>
+    [Parameter] public EventCallback<int> OnPlan { get; set; }
+
+    private LiveTopSort _sort = LiveTopSort.Cpu;
+    private LiveTopQueriesShape _shape = default!;
+
+    protected override void OnParametersSet() => _shape = LiveCardText.TopQueries(View, _sort);
+
+    /// <summary>A sort button: memory only, this component's own order.</summary>
+    private void SortBy(LiveTopSort key)
+    {
+        _sort = key;
+        _shape = LiveCardText.TopQueries(View, _sort);
+    }
+}

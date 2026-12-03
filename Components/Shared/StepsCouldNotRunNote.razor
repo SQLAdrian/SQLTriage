@@ -1,0 +1,18 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@* Lane gemini-tables-build batch 3, item fullaudit-could-not-run-rows-never-show-on-the-page (2026-11-05). The ONE place a
+   /fullaudit result prints how many steps sp_triage could not run: its Section = 'Could not run' rows, counted by
+   DiagnosticScriptRunner.CountStepsCouldNotRun when the rows are read. Pages/FullAudit.razor mounts it on the script card and
+   on the Execution Summary row. The sentence is DiagnosticScriptRunner.CouldNotRunText: null or 0 renders nothing.
+   It takes the COUNT, not the result, so the page's own render reads ScriptExecutionResult.StepsCouldNotRun, which the census
+   DiagnosticProcedureInstallCheckTests.Every_result_surface_shows_the_steps_that_could_not_run requires of every surface.
+   Guards: StepsCouldNotRunTests (the render, and the TRIPWIRE that the page mounts it on the card and the summary row).
+   Style: .steps-could-not-run in wwwroot/css/FullAudit.css. *@
+@if (DiagnosticScriptRunner.CouldNotRunText(Count) is { } text)
+{
+    <div class="steps-could-not-run">@text</div>
+}
+
+@code {
+    /// <summary>ScriptExecutionResult.StepsCouldNotRun: null or 0 renders nothing.</summary>
+    [Parameter] public int? Count { get; set; }
+}

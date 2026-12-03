@@ -1,0 +1,871 @@
+/* In the name of God, the Merciful, the Compassionate */
+
+/* ── Sessions timeline page (/sessions/timeline), lane live-sessions-timeline-lanes ──
+ * the tables. Every rule is scoped under .sessions-timeline-page or a .live-lane / .live-band class, because app.css
+ * imports this file into the global sheet. Colours come ONLY from the theme's custom properties (--green, --red,
+ * --orange, --yellow, --purple, --accent, --accent-2, --text-muted): the five semantic colours remap in colour-blind
+ * mode (Accessibility.css); the other three are checked by the render (small-build ruling K-COL). The idle-in-transaction
+ * band is HATCHED in every mode (render ruling V1). The SVG carries classes only; the fills and strokes are here. */
+
+.sessions-timeline-page {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 24px;
+    max-width: 1600px;
+}
+
+.sessions-timeline-page h4 {
+    margin: 8px 0 0;
+}
+
+.sessions-timeline-page .timeline-note {
+    color: var(--text-muted);
+    font-size: 12px;
+    margin: 0;
+}
+
+/* Tables: header and value cells keep apart (2a render finding (e): header cells ran together). */
+.sessions-timeline-page .timeline-readout,
+.sessions-timeline-page .timeline-cost,
+.sessions-timeline-page .timeline-apps,
+.sessions-timeline-page .timeline-sessions {
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.sessions-timeline-page .timeline-readout th,
+.sessions-timeline-page .timeline-readout td,
+.sessions-timeline-page .timeline-cost th,
+.sessions-timeline-page .timeline-cost td,
+.sessions-timeline-page .timeline-apps th,
+.sessions-timeline-page .timeline-apps td,
+.sessions-timeline-page .timeline-sessions th,
+.sessions-timeline-page .timeline-sessions td {
+    padding: 4px 12px 4px 8px;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--border);
+}
+
+.sessions-timeline-page .timeline-readout th,
+.sessions-timeline-page .timeline-cost th,
+.sessions-timeline-page .timeline-apps th,
+.sessions-timeline-page .timeline-sessions th {
+    color: var(--text-muted);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.sessions-timeline-page .timeline-paused,
+.sessions-timeline-page .timeline-gap {
+    color: var(--orange);
+    font-size: 13px;
+}
+
+/* ── The lanes ── */
+
+.live-lanes {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.live-lane-title {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.live-lane-scale {
+    color: var(--text-muted);
+    font-weight: 400;
+}
+
+.live-lane-plot {
+    width: 100%;
+    height: 140px;
+    display: block;
+    border: 1px solid var(--border);
+    overflow: visible;
+}
+
+.live-lane-plot.live-lane-cpu {
+    height: 160px;
+}
+
+.live-lane-plot polyline,
+.live-lane-plot line {
+    fill: none;
+    vector-effect: non-scaling-stroke;
+}
+
+.live-lane-notkept {
+    fill: var(--text-muted);
+    fill-opacity: 0.06;
+}
+
+.live-lane-notread {
+    fill: var(--text-muted);
+    fill-opacity: 0.18;
+}
+
+.live-lane-total {
+    stroke: var(--text-muted);
+    stroke-width: 1;
+}
+
+/* Render ruling V2: a lone sample is a zero-length polyline with a round cap that the stretched SVG cannot squash. */
+.live-lane-plot polyline.live-lane-point,
+.live-lane-plot polyline.live-cpu-point,
+.live-lane-plot polyline.live-cpu-machine-point {
+    stroke: var(--accent);
+    stroke-width: 6;
+    stroke-linecap: round;
+}
+
+.live-lane-plot polyline.live-cpu-machine-point {
+    stroke: var(--text-muted);
+}
+
+.live-cpu-machine {
+    stroke: var(--text-muted);
+    stroke-width: 1.5;
+    stroke-dasharray: 4 3;
+}
+
+.live-cpu-machine-swatch {
+    background: none;
+    border-top: 2px dashed var(--text-muted);
+    height: 0;
+}
+
+.live-lane-cursor {
+    stroke: var(--text);
+    stroke-width: 1.5;
+}
+
+.live-lane-mark {
+    fill: var(--red);
+    cursor: pointer;
+}
+
+/* Render 2 ruling W1: two classes, so the later .live-lane-swatch rule cannot turn the mark swatch grey. */
+.live-lane-swatch.live-lane-mark-swatch {
+    background: var(--red);
+}
+
+/* Render ruling V2: the axis labels, placed by liveLanes.js layoutAxis (style.left from data-frac). */
+.live-axis {
+    position: relative;
+    height: 16px;
+    margin: 0 56px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.live-axis-label {
+    position: absolute;
+    top: 0;
+    transform: translateX(-50%);
+    white-space: nowrap;
+}
+
+/* Adrian's lane-axis request (step 3 brief, rows Y1 to Y7): each lane is a row of its y axis (HTML, left), its stretched
+   labels line up with the grid lines (box-sizing is border-box app-wide: the 1px border sits inside the SVG's height).
+   Final render ruling W1: each axis column is one label height (1em: font-size 11px, line-height 1) taller than its lane
+   and shifted up by half a label (margin-top -0.5em; margin-bottom -0.5em keeps the row's height), so the top and 0
+   labels' CENTRES sit on their lines, not their edges; the half label stays centred. */
+.live-lane-row {
+    display: flex;
+    align-items: flex-start;
+}
+
+.live-lane-row .live-lane-plot {
+    flex: 1 1 0;
+    min-width: 0;
+    width: auto;
+}
+
+.live-lane-yaxis {
+    flex: 0 0 56px;
+    height: calc(140px + 1em);
+    margin-top: -0.5em;
+    margin-bottom: -0.5em;
+    padding: 1px 6px 1px 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: flex-end;
+    font-size: 11px;
+    line-height: 1;
+    color: var(--text-muted);
+}
+
+/* Lane two's SVG is 160px for 138 user units, of which the lane is 120; the axis column covers the lane only. */
+.live-lane-yaxis.live-lane-yaxis-cpu {
+    height: calc(1px + 158px * 120 / 138 + 1em);
+    padding-bottom: 0;
+}
+
+.live-lane-ytop {
+    position: relative;
+}
+
+.live-lane-yunit {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    margin-top: 2px;
+    font-size: 10px;
+}
+
+.live-lane-ycore {
+    flex: 0 0 56px;
+    position: relative;
+    height: 140px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+/* Placed by liveLanes.js layoutYAxis (style.bottom from data-frac), centred on the core line. */
+.live-lane-core-label {
+    position: absolute;
+    left: 6px;
+    bottom: 0;
+    transform: translateY(50%);
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.live-lane-plot line.live-lane-grid {
+    stroke: var(--text-muted);
+    stroke-opacity: 0.3;
+    stroke-width: 1;
+}
+
+.live-lanes-host:focus {
+    outline: 1px dotted var(--text-muted);
+}
+
+.sessions-timeline-page .timeline-pinned {
+    color: var(--accent);
+    font-weight: 600;
+    margin-right: 8px;
+}
+
+.sessions-timeline-page .timeline-live {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.sessions-timeline-page .timeline-mark-detail {
+    border: 1px solid var(--border);
+    padding: 8px 12px;
+}
+
+/* Render ruling V3: the tables scroll inside their column; the statement cell is capped with an ellipsis. */
+.sessions-timeline-page .timeline-table-scroll {
+    overflow-x: auto;
+    max-width: 100%;
+}
+
+.sessions-timeline-page .timeline-statement {
+    max-width: 420px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sessions-timeline-page .timeline-meter-over {
+    color: var(--orange);
+}
+
+.live-lane-cores {
+    stroke: var(--text-muted);
+    stroke-width: 1;
+    stroke-dasharray: 6 4;
+}
+
+.live-cpu-sql {
+    stroke: var(--accent);
+    stroke-width: 1.5;
+}
+
+.live-cpu-sql-area {
+    fill: var(--accent);
+    fill-opacity: 0.25;
+}
+
+.live-lane-tick {
+    stroke: var(--text-muted);
+    stroke-width: 1;
+}
+
+.live-lane-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.live-lane-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.live-lane-swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    background: var(--live-band-colour, var(--text-muted));
+}
+
+.live-lane-cores-swatch {
+    background: none;
+    border-top: 2px dashed var(--text-muted);
+    height: 0;
+}
+
+.live-cpu-sql-swatch {
+    background: var(--accent);
+}
+
+.live-lane-notread-swatch {
+    background: var(--text-muted);
+    opacity: 0.35;
+}
+
+.live-lane-notkept-swatch {
+    background: var(--text-muted);
+    opacity: 0.12;
+    border: 1px solid var(--text-muted);   /* render ruling V4: visible at this opacity */
+}
+
+/* ── Band colours: ONE class per band (LiveLaneGeometry.BandClass) for lane one, the legend and the table cell ── */
+
+.live-band-oncpu { --live-band-colour: var(--green); }
+.live-band-waitcpu { --live-band-colour: var(--yellow); }
+.live-band-disk { --live-band-colour: var(--purple); }
+.live-band-logwrite { --live-band-colour: var(--accent-2); }   /* K-COL: not --accent, a second green beside OnCpu */
+/* Render 2 ruling W2: in colour-blind mode --accent-2 is not remapped and sat 13.5 from Disk under simulated deuteranopia; the
+ * near-white text colour keeps every adjacent pair at 23.3 or more (evidence live-sessions-timeline-lanes render2 colour check). */
+body.colorblind-mode .live-band-logwrite { --live-band-colour: var(--text-primary); }
+.live-band-other { --live-band-colour: var(--text-muted); }
+.live-band-blocked { --live-band-colour: var(--red); }
+.live-band-idletran { --live-band-colour: var(--orange); }
+.live-band-idlewait { --live-band-colour: var(--text-muted); }
+
+polygon.live-band {
+    fill: var(--live-band-colour);
+    fill-opacity: 0.75;
+}
+
+/* Render 2 ruling W2: Other is drawn darker so it stays apart from Log write under simulated colour-blindness (16.7 to 33.7). */
+polygon.live-band-other {
+    fill-opacity: 0.4;
+}
+
+/* Render ruling V1: the idle-in-transaction band is hatched (holding locks is a state, not a wait): the SVG pattern's
+ * lines on a transparent ground, and the same hatch on the HTML swatch and the table cell. */
+polygon.live-band-idletran {
+    fill: url(#live-hatch-idletran);
+    fill-opacity: 1;
+}
+
+.live-hatch-line {
+    stroke: var(--orange);
+    stroke-width: 3;
+}
+
+.live-lane-swatch.live-band-idletran {
+    background: repeating-linear-gradient(45deg, var(--orange) 0 2px, transparent 2px 4px);
+}
+
+.sessions-timeline-page td.live-band {
+    border-left: 4px solid var(--live-band-colour);
+}
+
+.sessions-timeline-page td.live-band-idletran {
+    border-left-color: transparent;
+    background-image: repeating-linear-gradient(45deg, var(--orange) 0 2px, transparent 2px 4px);
+    background-size: 4px 100%;
+    background-repeat: no-repeat;
+    background-origin: border-box;
+}
+
+/* ── The bubbles (lane live-sessions-timeline-bubbles, step 3, 4.1): one circle per working session of the sample on
+ * show, from LiveBubbleLayout. The SVG keeps its default aspect ratio, so circles stay round. Fills come from the same
+ * lanes' one pattern, live-hatch-idletran, defined once in LiveLanes.razor. ── */
+
+.live-bubbles {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.live-bubble-plot {
+    width: 100%;
+    max-width: 1000px;
+    display: block;
+    border: 1px solid var(--border);
+    overflow: visible;
+}
+
+circle.live-band {
+    fill: var(--live-band-colour);
+    fill-opacity: 0.75;
+}
+
+circle.live-band-other {
+    fill-opacity: 0.4;
+}
+
+circle.live-band-idletran {
+    fill: url(#live-hatch-idletran);
+    fill-opacity: 1;
+}
+
+.live-bubble {
+    stroke: var(--text-muted);
+    stroke-width: 1;
+    cursor: pointer;
+    /* Q6 (answered by the orchestrator's render): a keyed circle whose cx or cy changes may move rather than jump. */
+    transition: cx 0.4s linear, cy 0.4s linear;
+}
+
+/* B2: a floor reading ("at least") has a dashed outline. */
+.live-bubble.live-bubble-floor {
+    stroke-dasharray: 3 2;
+}
+
+/* 4.1: the selected session's ring. */
+.live-bubble.live-bubble-selected {
+    stroke: var(--accent);
+    stroke-width: 3;
+}
+
+/* BB10, S4: a blocker that is not in this sample. */
+circle.live-bubble-placeholder {
+    fill: var(--text-muted);
+    fill-opacity: 0.35;
+    cursor: default;
+}
+
+.live-bubble-link {
+    stroke: var(--text-muted);
+    stroke-width: 1;
+}
+
+.live-bubble-axis {
+    stroke: var(--border);
+    stroke-width: 1;
+}
+
+/* 4.1: one core's CPU (1,000 ms a second), dashed. */
+.live-bubble-core {
+    stroke: var(--text-muted);
+    stroke-width: 1;
+    stroke-dasharray: 6 4;
+}
+
+/* Render ruling V3: 15 viewBox units (about 9.6 px when the plot is 1,000 px wide; the SVG scales its text). */
+.live-bubble-label {
+    fill: var(--text-muted);
+    font-size: 15px;
+}
+
+.live-bubble-label-x {
+    text-anchor: middle;
+}
+
+.live-bubble-label-y {
+    text-anchor: end;
+}
+
+.live-bubble-label-start {
+    text-anchor: start;
+}
+
+/* 4.1, F18: the strip under the plot: the sleeping count, the holders' count and a chip per holder. */
+.live-bubble-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.live-bubble-chip {
+    font-size: 12px;
+    padding: 1px 8px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: none;
+    color: var(--text);
+    cursor: pointer;
+}
+
+.live-bubble-chip.live-bubble-chip-selected {
+    border: 2px solid var(--accent);
+}
+
+/* ── The card for a clicked session (step 3, 4.3; LiveSessionCard.razor): beside the bubbles at 1,400 px and wider, under
+ * them when narrower (4.2: CSS only). Every number and time on it comes from LiveCardText; history cells are SVG rects
+ * (review 3 ruling C3-M4) filled by the band classes, "not kept" and "gap" by the lanes' own classes. ── */
+
+.live-bubbles-row {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+@media (min-width: 1400px) {
+    .live-bubbles-row {
+        flex-direction: row;
+        align-items: flex-start;
+    }
+
+    .live-bubbles-row > .live-bubbles {
+        flex: 1 1 60%;
+        min-width: 0;
+    }
+
+    .live-bubbles-row > .live-card {
+        flex: 0 0 38%;
+    }
+}
+
+/* 4.2: a row of the session table selects its session; the selected one is outlined. */
+.sessions-timeline-page .timeline-sessions tbody tr {
+    cursor: pointer;
+}
+
+.sessions-timeline-page .timeline-sessions tr.live-row-selected {
+    outline: 2px solid var(--accent);
+}
+
+.live-card {
+    border: 1px solid var(--border);
+    padding: 8px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+    min-width: 0;
+}
+
+.live-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.live-card-title {
+    font-weight: 600;
+}
+
+.live-card-note {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.live-card-table th {
+    text-align: left;
+    padding-right: 10px;
+    color: var(--text-muted);
+    font-weight: normal;
+    vertical-align: top;
+}
+
+.live-card-statement,
+.live-card-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: var(--font-mono, monospace);
+    font-size: 12px;
+    margin: 0;
+}
+
+.live-card-text {
+    max-height: 240px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    padding: 4px 6px;
+}
+
+.live-card-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.live-card-plan-line {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.live-card-history,
+.live-card-strip {
+    width: 100%;
+    display: block;
+}
+
+rect.live-band {
+    fill: var(--live-band-colour);
+    fill-opacity: 0.75;
+}
+
+rect.live-band-other {
+    fill-opacity: 0.4;
+}
+
+rect.live-band-idletran {
+    fill: url(#live-hatch-idletran);
+    fill-opacity: 1;
+}
+
+rect.live-card-notworking {
+    fill: var(--text-muted);
+    fill-opacity: 0.08;
+}
+
+.live-card-cpu {
+    fill: none;
+    stroke: var(--text-primary);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+
+rect.live-card-bar {
+    fill: var(--accent);
+    fill-opacity: 0.7;
+}
+
+.live-card-planmark {
+    stroke: var(--red);
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+}
+
+/* The busiest statements (lane live-sessions-timeline-bubbles, step 3; Components/Shared/LiveTopQueries.razor). */
+.live-tq {
+    margin-top: 12px;
+}
+
+.live-tq-buttons,
+.live-tq-sort,
+.live-tq-confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0;
+}
+
+.live-tq-confirm {
+    padding: 6px 8px;
+    border: 1px solid var(--accent);
+    border-radius: 4px;
+}
+
+.live-tq-table th,
+.live-tq-table td {
+    padding: 2px 6px;
+    text-align: right;
+    white-space: nowrap;
+    font-size: 12px;
+}
+
+.live-tq-table th:first-child,
+.live-tq-table td.live-tq-statement {
+    text-align: left;
+    white-space: normal;
+    max-width: 420px;
+    font-family: var(--font-mono, monospace);
+}
+/* Step 4a (lane live-timeline-tiles, 4.4): the tile strip. Classes only (V7); the colour of a tile is its latency (drives) or
+   its queue (AG) under the app's own alert thresholds (D5), and the words "latency warning" or "queue critical" say it too,
+   so colour-blind mode loses nothing. */
+.live-tiles {
+    margin: 8px 0 12px;
+}
+
+.live-tiles-title {
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+
+.live-tiles-asof,
+.live-tiles-status,
+.live-tiles-notes,
+.live-tile-counted,
+.live-tile-key,
+.live-tile-roles {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.live-tiles-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.live-tile {
+    flex: 1 1 260px;
+    max-width: 380px;
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--border);
+    border-radius: 4px;
+    padding: 6px 8px;
+    font-size: 12px;
+}
+
+.live-tile-warning {
+    border-left-color: var(--orange);
+}
+
+.live-tile-critical {
+    border-left-color: var(--red);
+}
+
+.live-tile-warning .live-tile-level {
+    color: var(--orange);
+    font-weight: 600;
+}
+
+.live-tile-critical .live-tile-level {
+    color: var(--red);
+    font-weight: 600;
+}
+
+.live-tile-name {
+    font-weight: 600;
+}
+
+.live-tile-free {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 0;
+}
+
+.live-tile-freebar {
+    width: 120px;
+    height: 6px;
+}
+
+.live-tile-free-track {
+    fill: var(--border);
+}
+
+.live-tile-free-ok {
+    fill: var(--text-muted);
+}
+
+.live-tile-free-warning {
+    fill: var(--orange);
+}
+
+.live-tile-free-critical {
+    fill: var(--red);
+}
+
+.live-tile-spark {
+    width: 100%;
+    height: 40px;
+    display: block;
+}
+
+.live-tile-spark-a,
+.live-tile-spark-b {
+    fill: none;
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+}
+
+.live-tile-spark-a {
+    stroke: var(--accent);
+}
+
+.live-tile-spark-b {
+    stroke: var(--text-muted);
+    stroke-dasharray: 4 2;
+}
+
+.live-tile-dot-a,
+.live-tile-dot-b {
+    fill: none;
+    stroke-width: 6;
+    vector-effect: non-scaling-stroke;
+    stroke-linecap: round;
+}
+
+.live-tile-dot-a {
+    stroke: var(--accent);
+}
+
+.live-tile-dot-b {
+    stroke: var(--text-muted);
+}
+
+.live-tile-key-a {
+    color: var(--accent);
+}
+
+.live-tile-worst {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+.live-tiles-notes {
+    margin: 4px 0 0;
+    padding-left: 18px;
+}
+
+/* Step 4b (lane live-timeline-chips-4b, 4.4): the chip strip between the cursor row and the readout. Classes only (C8). A chip
+   with an alert behind it takes that alert's level (warning amber, critical red) from the theme's own semantic colours, which
+   colour-blind mode remaps, as the tiles' are; the chip's words say what is wrong without the colour. */
+.live-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0 8px;
+}
+
+.live-chip {
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--border);
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 12px;
+    background: transparent;
+    color: inherit;
+}
+
+button.live-chip {
+    cursor: pointer;
+    font-family: inherit;
+}
+
+.live-chip-warning {
+    border-left-color: var(--orange);
+}
+
+.live-chip-critical {
+    border-left-color: var(--red);
+}
+
+.live-chip-gap {
+    color: var(--text-muted);
+    font-size: 12px;
+}

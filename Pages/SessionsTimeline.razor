@@ -1,0 +1,1007 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@page "/sessions/timeline"
+@* RouteConstants.SessionsTimeline names this route; the literal @page is house style (review 1 ruling F18). *@
+<PageTitle>SQLTriage - Live Timeline</PageTitle>
+@using SQLTriage.Data
+@using SQLTriage.Data.Models
+@using SQLTriage.Data.Services
+@using System.Threading
+@using Microsoft.Extensions.Logging
+@using SQLTriage.Components.Shared
+@inject LiveSessionSampler Sampler
+@inject SQLTriage.Data.Services.QueryContext.QueryStoreRuntimeStatsReader QueryStoreTrend
+@inject BlockingHistoryService History
+@inject ServerConnectionManager ConnectionManager
+@inject GlobalInstanceSelector InstanceSelector
+@inject CircuitConnectionState CircuitState
+@inject IJSRuntime JS
+@inject Microsoft.Extensions.Logging.ILogger<SessionsTimeline> Logger
+@inject AlertDefinitionService AlertDefinitions
+@inject UserSettingsService UserSettings
+@implements IAsyncDisposable
+
+@*
+    Lane live-session-sampler (step 2a, 2026-11-20; meta evidence/live-sessions-timeline-2026-11-19/
+    BRIEF-step2a-live-session-sampler.md). The Live Timeline (named so by step 4a): it shows the shared sampler's samples.
+    Step 4a (lane live-timeline-tiles): the tile strip below the marks reads the ring only (V1) and the five alerts' rules
+    (AlertDefinitionService.GetAlert, UserSettingsService.GetAlertBaselineEnabled: reads, no write; critic rulings H8, C2-M4). Read-only: no page gate and no acting control, as
+    /sessions has none (RbacPageGateCensusTests.ReadOnlySurfaces). It names the server it samples from the shared
+    selection (InstanceSelectionCensusTests.InstanceReaders). Route group Core, by Adrian's "Community build too"
+    (RouteProfileCensusTests.ApprovedRouteTable). Watching (S1) = the circuit is connected AND the tab is visible
+    (wwwroot/scripts/pageVisibility.js) AND a click or key press on the page in the last IdleMinutes.
+*@
+
+<div class="sessions-timeline-page" tabindex="-1" @onclick="OnActivity" @onkeydown="OnActivity">
+    <div class="server-context-header">
+        <span class="server-context-label">Live Timeline on:</span>
+        <span class="server-context-name">@ServerLabel</span>
+    </div>
+
+    @if (_target == null)
+    {
+        <p class="timeline-note">Pick a server in the server selector to sample it.</p>
+    }
+    else
+    {
+        <div class="sessions-toolbar timeline-dial">
+            <span class="toolbar-label">Tick:</span>
+            @foreach (var t in LiveSessionSampler.Ticks)
+            {
+                var tick = t;
+                <button class="toolbar-btn @(tick == _tick ? "active" : "") @(InForceTick == tick && InForceTick != _tick ? "in-force" : "")" @onclick="() => PickTick(tick)">@tick s@(InForceTick == tick && InForceTick != _tick ? " (in force)" : "")</button>
+            }
+            @if (_lastData?.StretchReason is { } why)
+            {
+                <span class="timeline-meter-over">@why</span>
+            }
+        </div>
+
+        @if (ShowsPaused)
+        {
+            <div class="timeline-paused">Paused: nobody is watching. Click to resume.</div>
+        }
+        else if (_last?.Kind == LiveSampleKind.Gap)
+        {
+            <div class="timeline-gap">@FormatGapBanner(_last, _target?.Record.EffectiveAuthType)</div>
+        }
+
+        <div class="timeline-cursor-row">
+            @if (_cursor.PinnedUtc != null && Shown is { } pinned)
+            {
+                <span class="timeline-pinned">Pinned at @(pinned.ServerLocal?.ToString("HH':'mm':'ss", System.Globalization.CultureInfo.InvariantCulture)) server time@(_cursor.Resolve(_ring).MovedToOldest ? ": moved to the oldest kept sample" : "")</span>
+                <button class="toolbar-btn" @onclick="GoLive">Live</button>
+            }
+            else
+            {
+                <span class="timeline-live">Live. Click the lanes to pin a moment; the arrow keys step one sample; End returns to Live.</span>
+            }
+        </div>
+
+        @* Step 4b, 4.4 (critic rulings C1-H5, C3-H3): the chip strip. Per-tick chips (IDLE, MEM grant, MAINT) from Shown, the
+           sample the bubbles draw; every slow chip (CPU, memory pressure, tempdb, AG) at TileShownUtc, the time the tile strip
+           resolves; a click on an IDLE or MAINT chip selects its session through SelectSession (B1: memory only). Tripwire:
+           LiveSampleMathTests.X3_the_bubbles_take_the_sample_on_show. *@
+        <LiveChips Sample="Shown" Ring="_ring" ShownUtc="@TileShownUtc" TileRules="@TileRules" ChipRules="@ChipRules" OnSelect="SelectSession" />
+
+        <table class="timeline-readout">
+            <tr><th>Working</th><td>@Count(s => s.BandCounts.Working)</td></tr>
+            <tr><th>Blocked</th><td>@Count(s => s.BandCounts.Blocked)</td></tr>
+            <tr><th>Idle waiters</th><td>@Count(s => s.IdleWaiters)</td></tr>
+            <tr><th>Sleeping</th><td>@Count(s => s.Sleepers)</td></tr>
+            <tr><th>SQL Server CPU</th><td>@CpuText</td></tr>
+            <tr><th>History</th><td>@HistoryText</td></tr>
+        </table>
+
+        <div class="live-lanes-host" tabindex="0" @ref="_lanesHost" @onkeydown="OnLanesKey">
+            <LiveLanes Ring="_ring" CursorUtc="@(_cursor.PinnedUtc != null ? Shown?.ServerUtc : null)" Marks="_incidents" OnMarkClick="OnMarkClick" />
+        </div>
+        <p class="timeline-note">
+            Marks are blocking events of 5 s or more saved by Live Sessions and Blocking Forensics; this page saves none.
+            In the community build only Blocking Forensics saves events.
+            @MarksStatusText
+        </p>
+        @if (_selectedMark is { } mark)
+        {
+            <div class="timeline-mark-detail">
+                <h4>Blocking at @MarkTimeText(mark)</h4>
+                <table class="timeline-readout">
+                    <tr><th>Blocker</th><td>session @mark.Detail.BlockerSpid@(mark.Detail.BlockerLogin is { } bl ? ", " + bl : "")</td></tr>
+                    <tr><th>Blocked</th><td>session @mark.Detail.BlockedSpid@(mark.Detail.BlockedLogin is { } dl ? ", " + dl : "")</td></tr>
+                    <tr><th>Database</th><td>@(mark.Detail.BlockedDatabase ?? mark.Detail.BlockerDatabase ?? "")</td></tr>
+                    <tr><th>Wait</th><td>@(mark.Detail.WaitType ?? "") for @mark.Detail.DurationSeconds.ToString("N0") s</td></tr>
+                    <tr><th>Blocker statement</th><td>@First200(mark.Detail.BlockerSqlText)</td></tr>
+                    <tr><th>Blocked statement</th><td>@First200(mark.Detail.BlockedSqlText)</td></tr>
+                </table>
+                <button class="toolbar-btn" @onclick="() => _selectedMark = null">Close</button>
+            </div>
+        }
+
+        @* Step 4a, 4.4 (C3-H2): the tile strip for the time on show (the pinned sample's, or the newest Data sample's when Live),
+           resolved by LiveTileMath.At inside LiveTileLayout; it raises no event (tiles never pin, D6). *@
+        <LiveTiles Ring="_ring" ShownUtc="@TileShownUtc" Rules="@TileRules" />
+
+        @* Step 3, 4.1 to 4.3: the bubbles for the sample on show (X3: Shown, the pinned sample or the live one; tripwire
+           LiveSampleMathTests.X3_the_bubbles_take_the_sample_on_show); a click selects a session from memory (B1). The card
+           sits beside them at 1,400 px and wider, under them when narrower (CSS only, .live-bubbles-row). *@
+        <div class="live-bubbles-row">
+            <LiveBubbles Sample="Shown" Selected="_selected" OnSelect="SelectSession" />
+            @if (_selected is { } sel)
+            {
+                <LiveSessionCard Sample="Shown" Ring="_ring" Selected="sel" StatementText="@CardStatementText(sel)" Pinned="@(_cursor.PinnedUtc != null)"
+                                 TextResult="_cardText" PlanResult="_cardPlans" PlanIdle="_planIdle"
+                                 TextBusy="@(Volatile.Read(ref _textBusy) != 0)" PlanBusy="@(Volatile.Read(ref _planBusy) != 0)"
+                                 Trend="_trend" TrendDbId="@(_trendKey?.DbId ?? 0)" TrendHash="@(_trendKey?.Hash ?? "")" TrendElapsedMs="_trendElapsedMs"
+                                 TrendReading="@(_trendWanted || Volatile.Read(ref _trendBusy) != 0)" EarlierHash="@EarlierHash(sel)"
+                                 LookUpAfterNoStatement="@LookUpAfterNoStatement()" ShowLookUp="@ShowLookUp(sel)"
+                                 OnFullQuery="OnFullQueryAsync" OnPlan="OnPlanAsync" OnClose="CloseCard" OnViewPlan="OnViewPlanAsync"
+                                 OnLookUpStatement="OnLookUpStatement" />
+            }
+        </div>
+
+        @* The busiest statements (Adrian's request 2026-11-22; brief sections "Top queries" to "Busiest statements: Adrian's
+           cost ruling"): PAGE-level (critic ruling T7), drawn whether or not a session is selected; its state is not a card
+           field. Every read runs from the four handlers it names, each with this one pointer site
+           (LiveCursorTests.B1_the_read_starters_are_called_only_from_their_one_caller). *@
+        <LiveTopQueries View="_tq" OnWindow="OnTopQueriesAsync" OnConfirm="OnTopQueriesConfirmAsync" OnCancel="OnTopQueriesCancel" OnPlan="OnTopQueryPlanAsync" />
+
+        <h4>Cost of watching</h4>
+        <table class="timeline-cost">
+            <tr><th>This page, last batch</th><td>@LiveSampleMath.PageCostText(_lastData) CPU@(LiveSampleMath.PageShareText(_lastData))</td></tr>
+            <tr><th>This page, mean</th><td>@MeanOwnCostText</td></tr>
+            <tr><th>Other SQLTriage connections</th><td>@SqlTriageOthersText</td></tr>
+        </table>
+        <p class="timeline-note">
+            Per-application readings are sampled: "on CPU" counts the samples in which an application had a request running,
+            and "at least" adds up only what the samples could see, so both read low. "Other SQLTriage connections" counts
+            the samples in which any connection named SQLTriage or SQLTriage-* had a request on CPU. The batches that read
+            this page are not in it: their cost is the two rows above.
+            A server whose connection string sets its own application name is not counted in it.
+        </p>
+        <div class="timeline-table-scroll">
+        <table class="timeline-apps">
+            <thead><tr><th>Application</th><th>Sessions</th><th>Sleeping</th><th>On CPU @(_cursor.PinnedUtc != null ? "(up to the pinned moment)" : "(the whole history)")</th><th>CPU used</th></tr></thead>
+            <tbody>
+                @foreach (var a in TopApplications)
+                {
+                    <tr><td>@a.Name</td><td>@a.Sessions</td><td>@a.Sleeping</td><td>in @a.OnCpu of @a.Samples samples</td><td>at least @a.CpuMs.ToString("N0") ms</td></tr>
+                }
+            </tbody>
+        </table>
+        </div>
+
+        <h4>Working sessions</h4>
+        @if (Shown is { } dropped && dropped.RowsDropped > 0)
+        {
+            <p class="timeline-note">@dropped.RowsDropped more working sessions are counted above and not listed.</p>
+        }
+        <p class="timeline-note">
+            CPU a second is SQL Server's own request counter. On a host that is short of CPU it reads higher than the CPU the
+            request really got.
+        </p>
+        <div class="timeline-table-scroll">
+        <table class="timeline-sessions">
+            <thead><tr><th>Session</th><th>Band</th><th>Statement</th><th>CPU a second</th><th>Reads a second</th><th>Wait</th><th>Blocked by</th><th>Blocks</th><th>Query hash</th><th>Application</th><th>Database</th></tr></thead>
+            <tbody>
+                @if (Shown is { } shown)
+                {
+                    @foreach (var r in shown.Rows)
+                    {
+                        var rowKey = LiveSessionKey.Of(r);
+                        <tr class="@(rowKey == _selected ? "live-row-selected" : "")" @onclick="() => SelectSession(rowKey)">
+                            <td>@r.Session.SessionId@(r.RequestCount > 1 ? $" ({r.RequestCount} requests)" : "")</td>
+                            <td class="@LiveLaneGeometry.BandClass(r.Band)">@SessionWaitBands.Label(r)</td>
+                            <td class="timeline-statement" title="@StatementTitle(r, shown)">@StatementText(r, shown)</td>
+                            <td>@RateText(r.CpuMsPerSecond, r.RateIsFloor, " ms")</td>
+                            <td>@RateText(r.ReadsPerSecond, r.RateIsFloor, "")</td>
+                            <td>@LiveCardText.Wait(r.WaitType, r.WaitTimeMs)</td>
+                            <td>@(r.Blocker?.ToString() ?? "")</td>
+                            <td>@(r.ChainCount > 0 ? BlockingChainCount.Sessions(r.ChainCount, r.DirectCount) : "")</td>
+                            <td>@(r.Request?.QueryHashText ?? "")</td>
+                            <td>@r.Session.ProgramName</td>
+                            <td>@r.DatabaseName</td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+        </div>
+    }
+    @* Step 3, 4.4 (critic rulings F7, S1, C3-M8): the plan viewer, hosted by the PAGE with NO ConnectionId, DatabaseName or
+       ServerName, so it never offers CREATE INDEX on this read-only page; its Download, Plan Explorer and Save buttons stay
+       (risk accepted by Adrian, ruling 2026-11-22-1000). Tripwire: LiveCardTests.F7_the_plan_viewer_is_hosted_once_with_no_connection. *@
+    <QueryPlanModal @ref="_planModal" />
+</div>
+
+@code {
+    /// <summary>The tick a page opens at (seconds; one of LiveSessionSampler.Ticks).</summary>
+    private const int DefaultTickSeconds = 5;
+
+    /// <summary>A page with no click or key press for this long is not watching (S1; Adrian's "Pause when hidden or idle").</summary>
+    private const int IdleMinutes = 10;
+
+    private ServerTarget? _target;
+    private LiveSessionSampler.Subscription? _sub;
+    private int _tick = DefaultTickSeconds;
+    private LiveSample? _last;
+    private LiveSample? _lastData;
+    private IReadOnlyList<LiveSample> _ring = Array.Empty<LiveSample>();
+    private volatile bool _visible = true;
+    private long _lastActivityTicks = DateTime.UtcNow.Ticks;
+    private volatile bool _disposed;
+    private DotNetObjectReference<SessionsTimeline>? _selfRef;
+    private IJSObjectReference? _module;
+    private IJSObjectReference? _visibilityHandle;
+
+    // Step 2b, 4.2 (U1: the cursor reads the ring only; LiveCursorTests walks these handlers' IL).
+    private readonly LiveCursor _cursor = new();
+    private ElementReference _lanesHost;
+    private IJSObjectReference? _lanesModule;
+    private IJSObjectReference? _clickHandle;
+    private bool _axisFailedLogged;
+
+    // Step 2b, 4.3 (critic rulings F17, S11, X12): the blocking marks, read from the LOCAL store only (U1), at most once a
+    // minute by the samples' server clock, one read at a time; every field resets with the server (Follow).
+    private IReadOnlyList<LiveMarkIncident> _incidents = Array.Empty<LiveMarkIncident>();
+    private bool _marksReadFailed;
+    private bool _marksTruncated;
+    private bool _marksRead;
+    private DateTime? _marksLastReadServerUtc;
+    private int _marksBusy;
+    private int _marksGeneration;
+    private LiveMarkIncident? _selectedMark;
+
+    // Step 3, 4.2 to 4.4: the selected session and its card. The selection persists across ticks and cursor moves. EVERY
+    // CloseCard and SelectSession with another key (LiveCursorTests.C3_H1_the_card_resets_in_one_place).
+    private LiveSessionKey? _selected;
+    private CancellationTokenSource? _cardCts;
+    private int _cardGeneration;
+    private int _textBusy;
+    private int _planBusy;
+    private int _trendBusy;
+    private LiveCardResult? _cardText;
+    private LiveCardResult? _cardPlans;
+    private bool _planIdle;
+    private SQLTriage.Data.Services.QueryContext.QueryStoreTrendResult? _trend;
+    private double? _trendElapsedMs;
+    private (int DbId, string Hash)? _trendKey;
+    private bool _trendWanted;
+    private bool _trendTried;   // gate round 1 ruling R2 (row Q7r-b): StartTrendRead returned without a read for lack of a hash or database id
+    private QueryPlanModal? _planModal;
+
+    // The busiest statements (critic rulings T7, T14, T22; Y-TQ1; Z-TQ1): PAGE-level state, memory only, NOT card fields
+    // (ResetCard never touches them). ONE method resets them, ResetTopQueries, whose four callers are Follow, DisposeAsync,
+    // OnTopQueriesAsync (a second press replaces the first, row TQ-14) and OnTopQueriesCancel
+    // (LiveCursorTests.T7_the_busiest_statements_reset_in_one_place).
+    private LiveTopQueriesView? _tq;
+    private CancellationTokenSource? _tqCts;
+    private int _tqGeneration;
+
+    /// <summary>
+    /// Gate ruling Q3 (rows TQ-26, TQ-27): the window's wait for a test, read only inside RunTopQueriesAsync, so a test
+    /// reaches read B, the diff, the details batch and Done without a real minute. Production never sets it.
+    /// </summary>
+    internal Func<TimeSpan, CancellationToken, Task>? DelayForTests { get; set; }
+
+    /// <summary>
+    /// newest when Live and it is a Data sample. The gap and paused banners and the cost meter stay on _last and _lastData.
+    /// </summary>
+    private LiveSample? Shown => _cursor.PinnedUtc != null ? _cursor.Resolve(_ring).Sample : (_last?.Kind == LiveSampleKind.Data ? _last : null);
+
+    /// <summary>Step 4a (C3-H2, PS2 to PS4): the time the tile strip resolves: pinned, the pinned sample's; Live, the newest Data sample's (also while a gap or a pause is the last sample, PS3).</summary>
+    private DateTime? TileShownUtc => _cursor.PinnedUtc != null ? Shown?.ServerUtc : _lastData?.ServerUtc;
+
+    /// <summary>Step 4a (H8, C2-M4): the five alerts' effective rules, read from memory each render (user edits included).</summary>
+    private LiveTileRules TileRules => LiveTileRules.From(AlertDefinitions.GetAlert, AlertDefinitions.IsStoreDamaged, UserSettings.GetAlertBaselineEnabled());
+
+    /// <summary>Step 4b (4.3, C3-H1): the three chip alerts' effective rules, read from memory each render, as TileRules.</summary>
+    private LiveChipRules ChipRules => LiveChipRules.From(AlertDefinitions.GetAlert, AlertDefinitions.IsStoreDamaged, UserSettings.GetAlertBaselineEnabled());
+
+    private string ServerLabel => ServerDisplayName.ForSelection(ConnectionManager.GetEnabledConnections(), ConnectionManager.CurrentServer, InstanceSelector.SelectedInstance);
+
+    /// <summary>S1, the page's half: connected, visible, and used in the last IdleMinutes.</summary>
+    private bool IsWatching() =>
+        !_disposed && CircuitState.IsConnected && _visible
+        && DateTime.UtcNow - new DateTime(Interlocked.Read(ref _lastActivityTicks), DateTimeKind.Utc) < TimeSpan.FromMinutes(IdleMinutes);
+
+    private bool ShowsPaused => _last?.Kind == LiveSampleKind.Paused || !IsWatching();
+
+    protected override void OnInitialized()
+    {
+        InstanceSelector.OnInstanceChanged += OnGlobalInstanceChanged;
+        Follow();
+    }
+
+    /// <summary>Row V9: the subscription follows the shared selection; the old one is disposed first.</summary>
+    private void Follow()
+    {
+        _sub?.Dispose();
+        _sub = null;
+        _last = null;
+        _lastData = null;
+        _ring = Array.Empty<LiveSample>();
+        _cursor.Reset();   // row K5 (X12: the page's per-server state resets together)
+        _cursor.Rendered(_ring);
+        Interlocked.Increment(ref _marksGeneration);   // row K7: a read still in flight for the old server is dropped
+        _incidents = Array.Empty<LiveMarkIncident>();
+        _marksLastReadServerUtc = null;
+        _marksReadFailed = false;
+        _marksTruncated = false;
+        _marksRead = false;
+        Interlocked.Exchange(ref _marksBusy, 0);
+        _selectedMark = null;
+        ResetCard(false);   // row S5 (X12): the old server's selection, card and plan viewer never stay
+        ResetTopQueries();  // row TQ-10: the old server's window never reads again
+        DropClickHandle();
+        _target = SelectedServerResolver.Resolve(ConnectionManager, InstanceSelector);
+        if (_target != null)
+            _sub = Sampler.Subscribe(_target, _tick, IsWatching, OnSampleAsync);
+    }
+
+    private void OnGlobalInstanceChanged(string instance) => _ = InvokeAsync(() => { if (!_disposed) { Follow(); StateHasChanged(); } });
+
+    /// <summary>Row V10: every sample renders through InvokeAsync; a disposed page takes none.</summary>
+    private Task OnSampleAsync(LiveSample sample)
+    {
+        if (_disposed) return Task.CompletedTask;
+        return InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            _last = sample;
+            if (sample.Kind == LiveSampleKind.Data)
+            {
+                _lastData = sample;
+                _ring = Sampler.GetRing(sample.Server);
+                _cursor.Rendered(_ring);   // F12: a click maps against the window this render draws
+                if (sample.ServerUtc is { } su && (_marksLastReadServerUtc is not { } lr || su - lr >= LiveSampleMath.RingReadEvery))
+                    StartMarksRead(sample);
+            }
+            StateHasChanged();
+        });
+    }
+
+    private void PickTick(int tick)
+    {
+        _tick = tick;
+        _sub?.ChangeTick(tick);
+    }
+
+    private void OnActivity() => Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
+
+    /// <summary>4.2 (row K1): a click on the lanes, as the fraction of the plot's width liveLanes.js measured. Memory only (U1).</summary>
+    [JSInvokable]
+    public Task OnLanesClick(double fraction)
+    {
+        if (_disposed) return Task.CompletedTask;
+        return InvokeAsync(() =>
+        {
+            OnActivity();
+            if (_cursor.Pin(_ring, fraction)) StateHasChanged();
+        });
+    }
+
+    /// <summary>4.2 (row K2): ArrowLeft and ArrowRight step one sample; End returns to Live. Memory only (U1).</summary>
+    private void OnLanesKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "ArrowLeft") _cursor.Step(_ring, -1);
+        else if (e.Key == "ArrowRight") _cursor.Step(_ring, 1);
+        else if (e.Key == "End") _cursor.Reset();
+    }
+
+    /// <summary>4.2: the Live button.</summary>
+    private void GoLive() => _cursor.Reset();
+
+    /// <summary>4.3: a click on a blocking mark shows its incident under the lanes. Memory only (U1).</summary>
+    private void OnMarkClick(int index) => _selectedMark = index >= 0 && index < _incidents.Count ? _incidents[index] : null;
+
+    /// <summary>
+    /// Step 3, 4.1 to 4.3 (B1, F2): a click on a bubble, a strip chip or a table row selects that session. It sets the
+    /// selection and _trendWanted and READS NOTHING (LiveCursorTests.CursorHandlers walks its IL); the one Query Store read
+    /// starts from OnAfterRenderAsync through StartTrendRead. The same key again does nothing (Q6r: no second read).
+    /// </summary>
+    private void SelectSession(LiveSessionKey? key)
+    {
+        if (key == _selected) return;
+        ResetCard(true);
+        _selected = key;
+        _trendWanted = key != null;
+    }
+
+    /// <summary>The card's Close button. Memory only (B1).</summary>
+    private void CloseCard() => ResetCard(false);
+
+    /// <summary>
+    /// the generation, P6r), frees the three buttons, drops the text, plans and trend (B4: nothing outlives the card), closes
+    /// the plan viewer (S14), and without <paramref name="keepSelection"/> clears the selection. Callers: Follow, DisposeAsync,
+    /// CloseCard, SelectSession with another key. LiveCursorTests checks the reach and the reset values.
+    /// </summary>
+    private void ResetCard(bool keepSelection)
+    {
+        var cts = _cardCts;
+        _cardCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { /* the source was already disposed: there is nothing left to cancel */ }
+            cts.Dispose();
+        }
+        Interlocked.Increment(ref _cardGeneration);
+        _textBusy = 0;
+        _planBusy = 0;
+        _trendBusy = 0;
+        _cardText = null;
+        _cardPlans = null;
+        _planIdle = false;
+        _trend = null;
+        _trendElapsedMs = null;
+        _trendKey = null;
+        _trendTried = false;
+        _trendWanted = false;
+        _ = _planModal?.CloseAsync();
+        if (!keepSelection) _selected = null;
+    }
+
+    /// <summary>The selected session's row in the sample on show, or null.</summary>
+    private LiveSessionRow? SelectedRow => _selected is { } k ? Shown?.Rows.FirstOrDefault(r => LiveSessionKey.Of(r) == k) : null;
+
+    private CancellationToken CardToken() => (_cardCts ??= new CancellationTokenSource()).Token;
+
+    /// <summary>The card's statement text from the sampler's memory (U1): never a server read.</summary>
+    private string? CardStatementText(LiveSessionKey key) =>
+        _target != null && Shown?.Rows.FirstOrDefault(r => LiveSessionKey.Of(r) == key)?.Statement is { } s ? Sampler.GetText(_target.Server, s) : null;
+
+    /// <summary>
+    /// F4 (rows Q7r, Q7r-c): the hash the trend was read for, when the selected session's statement changed since or it has
+    /// no statement now (gate round 1 ruling R2: the strip stays headed by the earlier statement); else null.
+    /// </summary>
+    private string? EarlierHash(LiveSessionKey key)
+    {
+        if (_trendKey is not { } k || Volatile.Read(ref _trendBusy) != 0) return null;
+        var now = Shown?.Rows.FirstOrDefault(r => LiveSessionKey.Of(r) == key)?.Request?.QueryHashText;
+        return string.Equals(now, k.Hash, StringComparison.OrdinalIgnoreCase) ? null : k.Hash;
+    }
+
+    /// <summary>
+    /// Gate round 2 ruling N2 (rows Q7r-c extended, Q7r-d): the card's "Look up this statement" button after a read. It
+    /// shows only when a press would read: the strip names an earlier statement, the shown row has a query hash and a
+    /// database id (the predicate StartTrendRead reads by), and that hash is not the trend key's. A row with no request
+    /// keeps the earlier heading and gets no button (a press would read nothing). Memory only (B1).
+    /// </summary>
+    private bool ShowLookUp(LiveSessionKey key) =>
+        EarlierHash(key) is { } earlier
+        && Shown?.Rows.FirstOrDefault(r => LiveSessionKey.Of(r) == key) is { DatabaseId: not null, Request: { QueryHash: not null } rq }
+        && !string.Equals(rq.QueryHashText, earlier, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Gate round 1 ruling R2 (row Q7r-b): the card opened on a session with no statement (Q3r: no read was made, so no
+    /// trend key) and the shown row now has a query hash and a database id: the card offers "Look up this statement" (one
+    /// read on press, OnLookUpStatement). Memory only (B1).
+    /// </summary>
+    private bool LookUpAfterNoStatement() =>
+        _trendTried && _trendKey == null && SelectedRow is { DatabaseId: not null, Request: { QueryHash: not null } };
+
+    /// <summary>
+    /// 4.3 and 4.5 (B3, F2, F11, F12, S7): THE one Query Store read of a card opening, started from OnAfterRenderAsync when
+    /// _trendWanted is set (never on a timer, never from a tick). It reads only when the selected row has a query hash and a
+    /// database id (else the card says "not read: no statement to look up", Q3r, and _trendTried records it, row Q7r-b).
+    /// Fire-and-forget with a single-flight flag, as StartMarksRead; a result applies only while the card's generation is
+    /// unchanged (P6r).
+    /// </summary>
+    private void StartTrendRead()
+    {
+        _trendWanted = false;
+        if (_target == null || SelectedRow is not { } row) return;
+        if (row.DatabaseId is not { } db || row.Request is not { QueryHash: not null } rq)
+        {
+            _trendTried = true;
+            return;
+        }
+        if (Interlocked.CompareExchange(ref _trendBusy, 1, 0) != 0) return;
+        var hash = rq.QueryHashText;
+        _trendKey = (db, hash);
+        var target = _target;
+        var generation = Volatile.Read(ref _cardGeneration);
+        var ct = CardToken();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                var result = await QueryStoreTrend.ReadAsync(target.Record, target.Server,
+                    SQLTriage.Data.Services.QueryContext.QueryStoreTrendWindow.EndingAt(DateTimeOffset.UtcNow), new[] { (db, hash) }, ct);
+                var elapsedMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                await InvokeAsync(() =>
+                {
+                    if (_disposed || generation != Volatile.Read(ref _cardGeneration)) return;
+                    _trend = result;
+                    _trendElapsedMs = elapsedMs;
+                    Interlocked.Exchange(ref _trendBusy, 0);
+                    StateHasChanged();
+                });
+            }
+            catch (OperationCanceledException) { /* the card closed or moved on (P6r) */ }
+            catch (Exception ex) when (!CancellationClassifier.IsCancelled(ex, ct)) { LogCardFailure(ex); }
+            catch (Exception) { /* K5: the read was cancelled (the token says so, or SqlClient does). A failure that coincided is not reported, and it is not logged here: the card logs only through LogCardFailure (C3-M7, LiveCursorTests.C3_M7_the_card_logs_only_a_type_name) */ }
+            finally
+            {
+                if (generation == Volatile.Read(ref _cardGeneration)) Interlocked.Exchange(ref _trendBusy, 0);
+            }
+        });
+    }
+
+    /// <summary>F4 (row Q7r): the "Look up this statement" button: ONE read for the statement now running, on press.</summary>
+    private void OnLookUpStatement() => _trendWanted = true;
+
+    /// <summary>4.4 (B3): the card's "Full query" button: ONE card batch on press (LiveSessionSampler.ReadCardAsync).</summary>
+    private async Task OnFullQueryAsync()
+    {
+        if (_target == null || SelectedRow is not { } row || LiveCardAsk.For(row, LiveCardPart.FullText) is not { } ask) return;
+        if (Interlocked.CompareExchange(ref _textBusy, 1, 0) != 0) return;
+        var generation = Volatile.Read(ref _cardGeneration);
+        var ct = CardToken();   // K5: the token this read uses, captured before the await (ResetCard replaces the source)
+        try
+        {
+            var result = await Sampler.ReadCardAsync(_target, ask, ct);
+            if (!_disposed && generation == Volatile.Read(ref _cardGeneration)) _cardText = result;
+        }
+        catch (OperationCanceledException) { /* P6r */ }
+        catch (Exception ex) when (!CancellationClassifier.IsCancelled(ex, ct)) { LogCardFailure(ex); }
+        catch (Exception) { /* K5: the read was cancelled (the token says so, or SqlClient does). A failure that coincided is not reported, and it is not logged here: the card logs only through LogCardFailure (C3-M7, LiveCursorTests.C3_M7_the_card_logs_only_a_type_name) */ }
+        finally
+        {
+            if (generation == Volatile.Read(ref _cardGeneration)) Interlocked.Exchange(ref _textBusy, 0);
+        }
+    }
+
+    /// <summary>4.4 (B3, P4, S2): the card's "Plan" button: ONE card batch on press; a single plan opens in the viewer at once.</summary>
+    private async Task OnPlanAsync()
+    {
+        if (_target == null || SelectedRow is not { } row || LiveCardAsk.For(row, LiveCardPart.Plan) is not { } ask) return;
+        if (Interlocked.CompareExchange(ref _planBusy, 1, 0) != 0) return;
+        var generation = Volatile.Read(ref _cardGeneration);
+        var text = CardStatementText(LiveSessionKey.Of(row));
+        var ct = CardToken();   // K5: the token this read uses, captured before the await (ResetCard replaces the source)
+        try
+        {
+            var result = await Sampler.ReadCardAsync(_target, ask, ct);
+            if (_disposed || generation != Volatile.Read(ref _cardGeneration)) return;
+            _cardPlans = result;
+            _planIdle = ask.IdleHolder;
+            if (result.Plans.Count == 1 && _planModal != null) await _planModal.ShowAsync(result.Plans[0].PlanXml, text);
+        }
+        catch (OperationCanceledException) { /* P6r */ }
+        catch (Exception ex) when (!CancellationClassifier.IsCancelled(ex, ct)) { LogCardFailure(ex); }
+        catch (Exception) { /* K5: the read was cancelled (the token says so, or SqlClient does). A failure that coincided is not reported, and it is not logged here: the card logs only through LogCardFailure (C3-M7, LiveCursorTests.C3_M7_the_card_logs_only_a_type_name) */ }
+        finally
+        {
+            if (generation == Volatile.Read(ref _cardGeneration)) Interlocked.Exchange(ref _planBusy, 0);
+        }
+    }
+
+    /// <summary>S2: a plan line's View: opens that plan (memory) in the page's viewer.</summary>
+    private async Task OnViewPlanAsync(int index)
+    {
+        if (_cardPlans is not { } r || index < 0 || index >= r.Plans.Count || _planModal == null || _selected is not { } k) return;
+        await _planModal.ShowAsync(r.Plans[index].PlanXml, CardStatementText(k));
+    }
+
+    /// <summary>C3-M7 (B4): the card's ONE log line: the exception's TYPE name only, never its message or the exception object.</summary>
+    private void LogCardFailure(Exception ex) => Logger.LogDebug("Sessions timeline: a card read failed ({Failure})", ex.GetType().Name);
+
+    /// <summary>
+    /// Critic ruling T7 (T22): THE busiest-statements reset. It cancels and disposes the window's reads (a pending read B
+    /// never runs, row TQ-10; a result still in flight is dropped by the generation) and drops the state, read A with it, so
+    /// a cancelled window holds nothing. Callers: Follow, DisposeAsync, OnTopQueriesAsync, OnTopQueriesCancel.
+    /// </summary>
+    private void ResetTopQueries()
+    {
+        var cts = _tqCts;
+        _tqCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { /* the source was already disposed: there is nothing left to cancel */ }
+            cts.Dispose();
+        }
+        Interlocked.Increment(ref _tqGeneration);
+        _tq = null;
+    }
+
+    /// <summary>
+    /// TQ1, Z-TQ1 points 1, 2 and 4: a window button ("last 1 min" or "last 5 min"). A second press replaces the first (row
+    /// TQ-14). The probe runs first, every press, as its own round trip; above LiveTopQueriesMath.BigCacheEntries entries, or
+    /// when the count could not be read, the panel asks first (row TQ-20) and nothing more is read until its Read; else read
+    /// A runs at once (RunTopQueriesAsync).
+    /// </summary>
+    private async Task OnTopQueriesAsync(int windowSeconds)
+    {
+        if (_target == null || !LiveTopQueriesMath.Windows.Contains(windowSeconds)) return;
+        ResetTopQueries();
+        var target = _target;
+        var generation = Volatile.Read(ref _tqGeneration);
+        var cts = new CancellationTokenSource();
+        _tqCts = cts;
+        var ct = cts.Token;   // K5: the token this window uses, captured before the await (ResetTopQueries disposes the source)
+        _tq = new LiveTopQueriesView(LiveTopPhase.Probing, windowSeconds);
+        LiveQsResult probe;
+        try
+        {
+            probe = await Sampler.ReadQueryStatsAsync(target, LiveQsAsk.Probe, ct);
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex) when (!CancellationClassifier.IsCancelled(ex, ct))
+        {
+            LogCardFailure(ex);
+            if (!_disposed && generation == Volatile.Read(ref _tqGeneration) && _tq is { } failed) _tq = failed with { Phase = LiveTopPhase.Failed, Failure = LiveTopFailure.Other };
+            return;
+        }
+        catch (Exception)
+        {
+            // K5: the probe was cancelled (the token says so, or SqlClient does): the window was reset, so there is no
+            // failure to show. Not logged here: the card logs only through LogCardFailure (C3-M7).
+            return;
+        }
+        if (_disposed || generation != Volatile.Read(ref _tqGeneration) || _tq is not { } view) return;
+        if (probe.Status != LiveReadStatus.Read || probe.Probe is not { } p)
+        {
+            _tq = view with { Phase = LiveTopPhase.Failed, Failure = LiveTopFailure.Permission, ProbeCost = probe.Cost };
+            return;
+        }
+        _tq = view with { Probe = p, ProbeCost = probe.Cost };
+        if (p.EntriesStatus == LiveReadStatus.Failed)
+        {
+            // Gate ruling Q8 (row TQ-25): the entry count was refused, and the stats view needs the same permission, so no
+            // confirm and no read A: "not available (permission)" at once. The unread wording stays for status 0 (NotAsked).
+            _tq = _tq with { Phase = LiveTopPhase.Failed, Failure = LiveTopFailure.Permission };
+            return;
+        }
+        if (!LiveTopQueriesMath.Readable(p))
+        {
+            _tq = _tq with { Phase = LiveTopPhase.NotOnThisVersion };
+            return;
+        }
+        if (LiveTopQueriesMath.NeedsConfirm(p.PlanEntries))
+        {
+            _tq = _tq with { Phase = LiveTopPhase.Confirm };   // row TQ-20: nothing more is read until Read
+            return;
+        }
+        await RunTopQueriesAsync(generation, ct);
+    }
+
+    /// <summary>Z-TQ1 point 2: the confirm's Read: read A, the window, read B, for the press that asked (row TQ-20).</summary>
+    private async Task OnTopQueriesConfirmAsync()
+    {
+        if (_tq is not { Phase: LiveTopPhase.Confirm } || _tqCts is not { } cts) return;
+        await RunTopQueriesAsync(Volatile.Read(ref _tqGeneration), cts.Token);
+    }
+
+    /// <summary>Cancel, on a window under way or on the confirm (rows TQ-10, TQ-21): no read follows; the panel is idle.</summary>
+    private void OnTopQueriesCancel() => ResetTopQueries();
+
+    /// <summary>
+    /// TQ1, T14 (rows TQ-9, TQ-10, TQ-11, TQ-15): read A, ONE Task.Delay of the window (the page's only wait; no timer:
+    /// LiveCursorTests.TQ1_the_page_starts_no_timer), read B, the diff (read A is dropped there, T22), then the details batch
+    /// for the top 40 (Y-TQ1 point 4). A hidden or idle page does not stop it (the user asked for one read, TQ-9); only
+    /// ResetTopQueries does (Cancel, a second press, Follow, DisposeAsync: the token ends the wait and B never runs, TQ-10).
+    /// A refused read is "not available (permission)" with no partial table (TQ-11). Called only by OnTopQueriesAsync and
+    /// OnTopQueriesConfirmAsync (LiveCursorTests.B1_the_read_starters_are_called_only_from_their_one_caller).
+    /// </summary>
+    private async Task RunTopQueriesAsync(int generation, CancellationToken ct)
+    {
+        if (_target == null || _tq is not { Probe: { } probe } view) return;
+        var target = _target;
+        bool Current() => !_disposed && generation == Volatile.Read(ref _tqGeneration);
+        try
+        {
+            _tq = view with { Phase = LiveTopPhase.ReadingA };
+            StateHasChanged();
+            var a = await Sampler.ReadQueryStatsAsync(target, LiveQsAsk.Stats(probe.HasSpills), ct);
+            if (!Current()) return;
+            if (a.Status != LiveReadStatus.Read || a.Snapshot is not { } snapA)
+            {
+                _tq = _tq! with { Phase = LiveTopPhase.Failed, Failure = LiveTopFailure.Permission };
+                return;
+            }
+            _tq = _tq! with { Phase = LiveTopPhase.Waiting, A = snapA, ACost = a.Cost };
+            StateHasChanged();
+            var window = TimeSpan.FromSeconds(view.WindowSeconds);
+            await (DelayForTests is { } delay ? delay(window, ct) : Task.Delay(window, ct));   // T14: the one wait, one shot, ended by the token (Q3: the test seam)
+            if (!Current()) return;
+            _tq = _tq! with { Phase = LiveTopPhase.ReadingB };
+            StateHasChanged();
+            var b = await Sampler.ReadQueryStatsAsync(target, LiveQsAsk.Stats(probe.HasSpills, snapA.ServerLocal), ct);   // Q1: @since = A's local clock
+            if (!Current()) return;
+            if (b.Status != LiveReadStatus.Read || b.Snapshot is not { } snapB)
+            {
+                _tq = _tq! with { Phase = LiveTopPhase.Failed, Failure = LiveTopFailure.Permission, A = null };
+                return;
+            }
+            var diff = LiveTopQueriesMath.Diff(snapA, snapB, probe);
+            _tq = _tq! with { A = null, BCost = b.Cost };   // T22: read A is dropped after the diff
+            var hashes = LiveTopQueriesMath.DetailHashes(diff);
+            IReadOnlyList<LiveQsDetail>? details = null;
+            LiveOwnCost? detailCost = null;
+            if (hashes.Count > 0)
+            {
+                var d = await Sampler.ReadQueryStatsAsync(target, LiveQsAsk.Detail(hashes), ct);
+                if (!Current()) return;
+                if (d.Status == LiveReadStatus.Read) { details = d.Details; detailCost = d.Cost; }
+            }
+            else details = Array.Empty<LiveQsDetail>();
+            _tq = _tq! with { Phase = LiveTopPhase.Done, Result = LiveTopQueriesMath.Final(diff, details), DetailCost = detailCost };
+        }
+        catch (OperationCanceledException) { /* Cancel, a second press, Follow or the page's dispose (row TQ-10) */ }
+        catch (Exception ex) when (!CancellationClassifier.IsCancelled(ex, ct))
+        {
+            LogCardFailure(ex);
+            if (Current() && _tq != null) _tq = _tq with { Phase = LiveTopPhase.Failed, Failure = LiveTopFailure.Other, A = null };
+        }
+        catch (Exception) { /* K5: the read was cancelled (the token says so, or SqlClient does). A failure that coincided is not reported, and it is not logged here: the card logs only through LogCardFailure (C3-M7, LiveCursorTests.C3_M7_the_card_logs_only_a_type_name) */ }
+    }
+
+    /// <summary>
+    /// T4, Y-TQ1 point 4: a busiest-statements row's Plan: ONE card batch on press, mode 3 (the plan handle and statement
+    /// offsets the details batch read); a single plan opens in the page's viewer at once (Adrian's accepted risk, S1).
+    /// </summary>
+    private async Task OnTopQueryPlanAsync(int index)
+    {
+        if (_target == null || _tq is not { Result: { } result, PlanBusy: false } view || _tqCts is not { } cts
+            || index < 0 || index >= result.Rows.Count || result.Rows[index].Detail is not { } detail
+            || LiveCardAsk.ForTopQuery(detail) is not { } ask) return;
+        var generation = Volatile.Read(ref _tqGeneration);
+        var ct = cts.Token;   // K5: the token this read uses, captured before the await (ResetTopQueries disposes the source)
+        _tq = view with { PlanBusy = true, PlanIndex = index, Plan = null };
+        try
+        {
+            var plan = await Sampler.ReadCardAsync(_target, ask, ct);
+            if (_disposed || generation != Volatile.Read(ref _tqGeneration) || _tq == null) return;
+            _tq = _tq with { Plan = plan, PlanBusy = false };
+            if (plan.Plans.Count == 1 && _planModal != null) await _planModal.ShowAsync(plan.Plans[0].PlanXml, detail.Text);
+        }
+        catch (OperationCanceledException) { /* the window was reset */ }
+        catch (Exception ex) when (!CancellationClassifier.IsCancelled(ex, ct)) { LogCardFailure(ex); }
+        catch (Exception) { /* K5: the read was cancelled (the token says so, or SqlClient does). A failure that coincided is not reported, and it is not logged here: the card logs only through LogCardFailure (C3-M7, LiveCursorTests.C3_M7_the_card_logs_only_a_type_name) */ }
+        finally
+        {
+            if (generation == Volatile.Read(ref _tqGeneration) && _tq is { PlanBusy: true } busy) _tq = busy with { PlanBusy = false };
+        }
+    }
+
+    /// <summary>
+    /// 4.3 (F17, S11): fire-and-forget with a single-flight flag; never a Timer. The window: the newest sample's server
+    /// time less 15 minutes, moved onto the app clock, less an hour, up to the app's now; at most LiveMarks.MaxRows rows.
+    /// </summary>
+    private void StartMarksRead(LiveSample newest)
+    {
+        if (_target == null || Interlocked.CompareExchange(ref _marksBusy, 1, 0) != 0) return;
+        _marksLastReadServerUtc = newest.ServerUtc;
+        var server = _target.Server;
+        var generation = Volatile.Read(ref _marksGeneration);
+        var offset = LiveMarks.Offset(newest);
+        var windowStart = LiveTimeAxis.Start(newest.ServerUtc!.Value);   // C3-H4: the one window
+        var from = LiveMarks.ReadFromUtc(newest);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // K14 exempt from CappedRows.NoteOf (CappedHistoryReadCensusTests): this page says "Some marks not shown." in its own words when the list reaches LiveMarks.MaxRows, the cap (_marksTruncated, MarksStatusText).
+                var (events, failed) = await History.GetEventsWithStatusAsync(server, from, DateTime.UtcNow, LiveMarks.MaxRows);
+                var incidents = LiveMarks.Incidents(events, offset, windowStart);
+                await InvokeAsync(() =>
+                {
+                    if (_disposed || generation != Volatile.Read(ref _marksGeneration)) return;
+                    _incidents = incidents;
+                    _marksReadFailed = failed;
+                    _marksTruncated = events.Count >= LiveMarks.MaxRows;
+                    _marksRead = true;
+                    StateHasChanged();
+                });
+            }
+            catch (Exception ex)
+            {
+                Logger.LogDebug(ex, "Sessions timeline: the blocking marks were not read");
+            }
+            finally
+            {
+                if (generation == Volatile.Read(ref _marksGeneration)) Interlocked.Exchange(ref _marksBusy, 0);
+            }
+        });
+    }
+
+    /// <summary>Rows M1, M3, M6: never "none" when the read failed.</summary>
+    private string MarksStatusText =>
+        _marksReadFailed ? "Blocking history not read."
+        : !_marksRead ? ""
+        : _incidents.Count == 0 ? "No saved events in this window."
+        : _marksTruncated ? "Some marks not shown."
+        : "";
+
+    private string MarkTimeText(LiveMarkIncident m)
+    {
+        var offset = _ring.Count > 0 && _ring[^1].ServerUtc is { } su && _ring[^1].ServerLocal is { } sl ? sl - su : TimeSpan.Zero;
+        return (m.StartServerUtc + offset).ToString("HH':'mm':'ss", System.Globalization.CultureInfo.InvariantCulture) + " server time";
+    }
+
+    /// <summary>4.6: the tick the batches run at now (the newest Data sample's), shown on the dial when it is not the chosen one.</summary>
+    private int InForceTick => _lastData?.TickSeconds ?? _tick;
+
+    /// <summary>4.4: the first 200 characters of the statement (LiveCardText.Statement, the one writer, C3-L2).</summary>
+    private string StatementText(LiveSessionRow r, LiveSample shown) =>
+        First200(LiveCardText.Statement(r, shown, r.Statement is { } key && _target != null ? Sampler.GetText(_target.Server, key) : null));
+
+    /// <summary>4.4: the cell's title holds the whole statement as the card writes it (the text up to 4,000 characters).</summary>
+    private string StatementTitle(LiveSessionRow r, LiveSample shown) =>
+        LiveCardText.Statement(r, shown, r.Statement is { } key && _target != null ? Sampler.GetText(_target.Server, key) : null);
+
+    private static string First200(string? text) =>
+        string.IsNullOrEmpty(text) ? "" : text.Length <= 200 ? text : text.Substring(0, 200);
+
+    private void DropClickHandle()
+    {
+        var h = _clickHandle;
+        _clickHandle = null;
+        if (h == null) return;
+        _ = DisposeHandleAsync(h);
+    }
+
+    private async Task DisposeHandleAsync(IJSObjectReference h)
+    {
+        try { await h.InvokeVoidAsync("dispose"); await h.DisposeAsync(); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            Logger.LogDebug(ex, "Sessions timeline: the lanes click handle was already gone");
+        }
+    }
+
+    [JSInvokable]
+    public Task OnVisibilityChanged(bool visible)
+    {
+        _visible = visible;
+        if (visible) OnActivity();
+        return _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed) return;
+        if (_trendWanted) StartTrendRead();   // S7: before the script returns below (a page whose lanes script failed still reads)
+        if (firstRender)
+        {
+            try
+            {
+                _selfRef = DotNetObjectReference.Create(this);
+                _module = await JS.InvokeAsync<IJSObjectReference>("import", "./scripts/pageVisibility.js");
+                _visibilityHandle = await _module.InvokeAsync<IJSObjectReference>("watch", _selfRef);
+            }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+            {
+                // Without the script the page stays "visible"; the idle rule still pauses it.
+                Logger.LogDebug(ex, "Sessions timeline: the visibility script did not load");
+            }
+            try
+            {
+                _lanesModule = await JS.InvokeAsync<IJSObjectReference>("import", "./scripts/liveLanes.js");
+            }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+            {
+                // Without the script a click does not pin; the arrow keys still step (4.2).
+                Logger.LogDebug(ex, "Sessions timeline: the lanes script did not load");
+            }
+        }
+        if (_lanesModule == null || _selfRef == null || _target == null) return;
+        try
+        {
+            _clickHandle ??= await _lanesModule.InvokeAsync<IJSObjectReference>("watchClicks", _lanesHost, _selfRef);
+            await _lanesModule.InvokeVoidAsync("layoutAxis", _lanesHost);   // render ruling V2, after every render
+            await _lanesModule.InvokeVoidAsync("layoutYAxis", _lanesHost);  // row Y5: the core line's label, after every render
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // The labels stay stacked at the left (harmless); logged once.
+            if (!_axisFailedLogged) Logger.LogDebug(ex, "Sessions timeline: the lanes script call failed");
+            _axisFailedLogged = true;
+        }
+    }
+
+    private string Count(Func<LiveSample, int> pick) =>
+        Shown is { } s ? pick(s).ToString("N0") : "not read";
+
+    private string CpuText =>
+        Shown is not { } s ? "not read"
+        : s.SqlServerCpuPercent is { } p ? $"{p:N1}% of the machine"
+        : "not measured this tick";
+
+    /// <summary>
+    /// The ring's span (builder stop ruling B1): its byte cap can hold less than 15 minutes of a busy server. The row is
+    /// "History" and its value "N min" (render ruling R5).
+    /// </summary>
+    private string HistoryText =>
+        _ring.Count == 0 ? "not read" : $"{LiveSampleMath.SpanSeconds(_ring) / 60:N1} min";
+
+    /// <summary>
+    /// The mean over the ring's batches taken at the newest data sample's own tick (render ruling R2), its share at that
+    /// tick (G3); never 0 (G4). The ring holds only data samples (LiveSampleMath.AppendToRing), so its last is the newest.
+    /// </summary>
+    private string MeanOwnCostText =>
+        LiveSampleMath.MeanOwnCostText(LiveSampleMath.PageCostsAtTick(_ring),
+            _ring.Count == 0 ? 0 : _ring[^1].TickSeconds);
+
+    private string SqlTriageOthersText
+    {
+        get
+        {
+            var (n, m) = LiveSampleMath.OnCpuSamples(_ring, LiveSampleMath.IsSqlTriageApp);
+            return m == 0 ? "not read" : $"on CPU in {n} of {m} samples";
+        }
+    }
+
+    private sealed record AppReading(string Name, int Sessions, int Sleeping, int OnCpu, int Samples, long CpuMs);
+
+    private IEnumerable<AppReading> TopApplications
+    {
+        get
+        {
+            if (Shown is not { } shown) return Array.Empty<AppReading>();
+            // X3: pinned, the readings cover the ring up to and including the shown sample; Live, the whole ring.
+            var upTo = _ring.TakeWhile(s => !ReferenceEquals(s, shown)).Append(shown).ToList();
+            var cover = _cursor.PinnedUtc != null && _ring.Contains(shown) ? (IReadOnlyList<LiveSample>)upTo : _ring;
+            return shown.Applications
+                .Select(a =>
+                {
+                    var (n, m) = LiveSampleMath.OnCpuSamples(cover, x => x == a.Name);
+                    var cpu = cover.Where(s => s.Kind == LiveSampleKind.Data)
+                        .Sum(s => s.Applications.Where(x => x.Name == a.Name).Sum(x => x.CpuMsAtLeast));
+                    return new AppReading(a.Name, a.Sessions, a.Sleeping, n, m, cpu);
+                })
+                .OrderByDescending(a => a.OnCpu).ThenByDescending(a => a.CpuMs).ThenByDescending(a => a.Sessions).ThenBy(a => a.Name)
+                .Take(5);
+        }
+    }
+
+    /// <summary>C3-M3: the table's rate cell, through LiveCardText.Rate (the one writer, invariant).</summary>
+    private static string RateText(float? value, bool floor, string unit) => LiveCardText.Rate(value, floor, unit);
+
+    // FormatGapBanner guard: LiveTimelineGapFixHintTests
+    // K8 (W2-01): a gap sample carries a FixHints key only when the key's CONNECT wording is true. The sampler drops the key
+    // for a -2 on a connection that had opened (LiveSessionSampler.GapInfoOf(ex, connectionOpened); guard
+    // D2LiveGapConnectionOpenedTests), so that tick shows GapText: "the server did not answer in time". A -2 that still
+    // has its key is a connect timeout, which is why FixContext.CheckRun stays right here (the row for this call in
+    // QueryTimeoutWordingTests.ConnectOnlyNumberCalls says so).
+    internal static string FormatGapBanner(LiveSample sample, string? authType = null)
+    {
+        var hint = sample.GapErrorNumber is { } num
+            ? FixHints.ForSqlErrorNumber(num, FixContext.CheckRun, authType, sample.GapServerStateDenied)
+            : null;
+        return hint is not null
+            ? $"Not read this tick: {hint.WhatHappened} {hint.TheFix}"
+            : $"Not read this tick: {GapText(sample.GapReason)}";
+    }
+
+    private static string GapText(LiveGapReason? reason) => reason switch
+    {
+        LiveGapReason.Timeout => "the server did not answer in time",
+        LiveGapReason.Login => "the login was refused",
+        LiveGapReason.Permission => "the login may not read these views",
+        LiveGapReason.Cancelled => "the read was cancelled",
+        _ => "the read failed",
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        InstanceSelector.OnInstanceChanged -= OnGlobalInstanceChanged;
+        _sub?.Dispose();
+        _sub = null;
+        ResetCard(false);   // C3-H1: the card's reads are cancelled and its text, plans and trend dropped (B4)
+        ResetTopQueries();  // T7, row TQ-10: a pending read B never runs; read A and the result are dropped (T22)
+        try
+        {
+            if (_visibilityHandle != null) { await _visibilityHandle.InvokeVoidAsync("dispose"); await _visibilityHandle.DisposeAsync(); }
+            if (_module != null) await _module.DisposeAsync();
+            if (_clickHandle != null) { await _clickHandle.InvokeVoidAsync("dispose"); await _clickHandle.DisposeAsync(); }
+            if (_lanesModule != null) await _lanesModule.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            Logger.LogDebug(ex, "Sessions timeline: the visibility script was already gone");
+        }
+        _selfRef?.Dispose();
+    }
+}

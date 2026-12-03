@@ -1,0 +1,91 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+
+@if (IsVisible && _content.HasAny)
+{
+    <div class="modal-backdrop" style="z-index:9000;"></div>
+    <div style="position:fixed; inset:0; z-index:9001; display:flex; align-items:center; justify-content:center; pointer-events:none;">
+        <div class="release-notes-modal" style="pointer-events:all;">
+
+            <div class="release-notes-header">
+                <span style="font-size:22px; color:var(--accent);"><i class="fa-solid fa-rocket"></i></span>
+                <div>
+                    <div style="font-size:15px; font-weight:600; color:var(--text-primary);">What's new in v@(_content.Version)</div>
+                    <div style="font-size:12px; color:var(--text-muted);">@(_content.BuildDate)</div>
+                </div>
+                <button class="modal-close" style="margin-left:auto;" @onclick="Close" title="Close">×</button>
+            </div>
+
+            <div class="release-notes-body">
+                @if (_content.Current.Count > 0)
+                {
+                    <ul class="release-notes-list">
+                        @foreach (var note in _content.Current)
+                        {
+                            <li>
+                                <span class="release-note-bullet"><i class="fa-solid fa-circle-check"></i></span>
+                                @{ var (headline, rest) = SplitHeadline(note); }
+                                <span>@if (headline.Length > 0) {<strong>@headline</strong>}@rest</span>
+                            </li>
+                        }
+                    </ul>
+                }
+                @* Earlier versions: one native details element each, collapsed (no open attribute), headed by its
+                   version. Adrian 2026-10-16: "Group by version, older collapsed". No handler, so nothing here needs a gate. *@
+                @foreach (var older in _content.Earlier)
+                {
+                    <details class="release-notes-earlier">
+                        <summary class="release-notes-earlier-summary">Version @older.Version</summary>
+                        <ul class="release-notes-list">
+                            @foreach (var note in older.Items)
+                            {
+                                <li>
+                                    <span class="release-note-bullet"><i class="fa-solid fa-circle-check"></i></span>
+                                    @{ var (headline, rest) = SplitHeadline(note); }
+                                    <span>@if (headline.Length > 0) {<strong>@headline</strong>}@rest</span>
+                                </li>
+                            }
+                        </ul>
+                    </details>
+                }
+            </div>
+
+            <div class="release-notes-footer">
+                <label style="font-size:12px; color:var(--text-muted); display:flex; align-items:center; gap:6px; cursor:pointer; user-select:none;">
+                    <input type="checkbox" @bind="_dontShowAgain" style="cursor:pointer;" />
+                    Don't show this again
+                </label>
+                <button class="settings-btn settings-btn-primary" @onclick="Close">
+                    <i class="fa-solid fa-check"></i> Got it
+                </button>
+            </div>
+
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> OnClose { get; set; }
+
+    // The current section open, each earlier section collapsed (ReleaseNotesContent: the same parse whose items
+    // MainLayout's ReleaseNotesKey hashes). Nothing to show (no file, no item in any section) renders nothing.
+    private ReleaseNotesContent _content = ReleaseNotesContent.None;
+    private bool _dontShowAgain = false;
+
+    protected override void OnInitialized()
+    {
+        _content = ReleaseNotesContent.Parse(ReleaseNotesKey.InstalledJson());
+    }
+
+    private async Task Close() => await OnClose.InvokeAsync(_dontShowAgain);
+
+    // Each whatsnew item opens with a one-sentence headline: the text up to the first ". " is shown in bold, the rest
+    // follows with its leading space kept (Blazor would trim a whitespace-only text node). No markup in version.json:
+    // the window never renders HTML or markdown from it, so "**" would print literally. CHANGELOG.md uses the same rule.
+    // Pinned by ReleaseNotesHeadlineTests (including every item of every section in the shipped Config/version.json).
+    internal static (string Headline, string Body) SplitHeadline(string note)
+    {
+        var i = note.IndexOf(". ", StringComparison.Ordinal);
+        return i > 0 ? (note[..(i + 1)], note[(i + 1)..]) : ("", note);
+    }
+}

@@ -1,0 +1,136 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using System.Collections.Generic
+@using System.Linq
+@using SQLTriage.Data.Services
+@inject AlertEvaluationService Engine
+@inject AlertDefinitionService Definitions
+@implements IDisposable
+
+@*
+    eval-failure-visible (ruling 2026-09-06): a page-level panel, not a toast — the service host has
+    no browser, so the honest place to surface "we cannot measure these conditions" is the page an
+    operator opens. It lists every alert whose query could not be evaluated this cycle and disappears
+    the moment each one measures cleanly again. It NEVER pages: the whole point of the ruling is that
+    a monitoring gap is made visible and audited, never dispatched.
+
+    Grouped and collapsed (lane eval-failure-panel-groups-by-server-and-cause, 2026-11-16): the panel
+    showed one row per alert, always open, and 73 alerts on one server in circuit-breaker back-off
+    filled the landing page. INVARIANT: every row names its cause; alerts that share a server and a
+    cause are ONE row with a count (the grouping is the pure EvalFailureGroups class in
+    Data/Services/EvalFailureGroups.cs); the panel opens collapsed at any count, as one summary line;
+    and nothing is lost: each alert, its failing-since, its check count and, where it differs from the
+    row, its own reason are in the row's nested list. Failures worded with the house sentence differ
+    only by their log reference: they are one row, and each alert's own reference is in the list. Both levels are native details elements, so
+    they need no script and no handler. Pinned by EvalFailurePanelGroupedRenderTests (the rendered
+    markup) and EvalFailurePanelGroupingTests (the grouping); the first counts rows by the exact
+    class attribute of the group row, so only a group row may carry that class.
+
+    Presentation lives in wwwroot/css/EvalFailurePanel.css (2026-09-08). It carried 17 inline style
+    attributes until the merge-push run for dbfa9a34 failed UiDebtRatchetTests; the ratchet's preferred
+    remedy is a class, and the declarations moved unchanged. Do not reintroduce inline styles here.
+    (Written without the literal attribute spelling on purpose: the ratchet regex is style=[quote] over
+    the whole file text, so even a comment mentioning it verbatim counts against the file.)
+*@
+
+@{
+    var failures = Engine.EvaluationFailures;
+}
+@if (failures.Count > 0)
+{
+    var groups = EvalFailureGroups.Group(failures);
+    var sub = SubText(groups);
+    <details class="efp-banner">
+        <summary class="efp-head">
+            <i class="fa-solid fa-chevron-right efp-chevron"></i>
+            <span class="efp-summary-text" role="alert" aria-live="polite">
+                <i class="fa-solid fa-triangle-exclamation efp-icon"></i>
+                <strong class="efp-title">@failures.Count
+                    alert@(failures.Count == 1 ? "" : "s") cannot be evaluated</strong>
+                <span class="efp-sub">@(sub)Some conditions were not measured this cycle, so this is not a clean, all-clear result.</span>
+            </span>
+        </summary>
+        <div class="efp-body">
+            <table class="efp-table">
+                <thead>
+                    <tr class="efp-head-row">
+                        <th class="efp-th">Server</th>
+                        <th class="efp-th">Reason</th>
+                        <th class="efp-th">Alerts</th>
+                        <th class="efp-th">Failing since</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var group in groups)
+                    {
+                        <tr class="efp-row" @key="group.Key">
+                            <td class="efp-td efp-td-server">@group.ServerName</td>
+                            <td class="efp-td efp-td-muted efp-td-cause">
+                                <span class="efp-cause">@group.Cause</span>
+                                @if (group.LastError != null)
+                                {
+                                    <span class="efp-last-error">Last error: @(group.LastError)@(OtherErrors(group))</span>
+                                }
+                            </td>
+                            <td class="efp-td efp-td-alerts">
+                                <details class="efp-members">
+                                    <summary>@group.Members.Count alert@(group.Members.Count == 1 ? "" : "s")</summary>
+                                    @foreach (var f in group.Members)
+                                    {
+                                        <div class="efp-member">
+                                            <span class="efp-member-name">@AlertName(f.AlertId)</span>
+                                            @if (EvalFailureGroups.ShowsOwnSummary(group, f))
+                                            {
+                                                <span class="efp-member-reason">@f.ErrorSummary</span>
+                                            }
+                                            <span class="efp-member-since">@Since(f.FirstFailureUtc)</span>
+                                            <span class="efp-count">(@f.FailureCount check@(f.FailureCount == 1 ? "" : "s"))</span>
+                                        </div>
+                                    }
+                                </details>
+                            </td>
+                            <td class="efp-td efp-td-muted efp-td-since">@Since(group.FailingSinceUtc)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </details>
+}
+
+@code {
+    protected override void OnInitialized()
+    {
+        // The engine raises OnAlertsChanged at the end of each evaluation cycle, which is exactly when
+        // a failure opens or clears, so the panel refreshes in step with the state it shows.
+        Engine.OnAlertsChanged += OnEngineChanged;
+    }
+
+    private void OnEngineChanged() => InvokeAsync(StateHasChanged);
+
+    private string AlertName(string alertId)
+        => Definitions.GetAlert(alertId)?.Name ?? alertId;
+
+    private static string Since(DateTime firstFailureUtc)
+    {
+        if (firstFailureUtc == default) return "unknown";
+        return firstFailureUtc.ToLocalTime().ToString("MMM d, HH:mm");
+    }
+
+    // The summary line's middle, built as ONE string so no tag is followed by a space and then an
+    // expression (RazorLeadingSpaceCensusTests). A server has at most one back-off group, so the
+    // back-off count is a count of SERVERS, not of alerts.
+    private static string SubText(IReadOnlyList<EvalFailureGroup> groups)
+    {
+        var servers = groups.Select(g => g.ServerName).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        var backOff = groups.Count(g => g.IsBackOff);
+        return $"on {servers} server{(servers == 1 ? "" : "s")}{(backOff > 0 ? $", {backOff} in back-off" : "")}. ";
+    }
+
+    private static string OtherErrors(EvalFailureGroup group)
+    {
+        var others = group.OtherLastErrorCount;
+        return others > 0 ? $" (and {others} other error{(others == 1 ? "" : "s")}; expand the alerts to see each)" : "";
+    }
+
+    public void Dispose() => Engine.OnAlertsChanged -= OnEngineChanged;
+}

@@ -1,0 +1,28 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using SQLTriage.Data.Models
+@* U8 C10.3 (INV-8g): the legacy certificate-trust notice. Lists the records that trust every certificate with no
+   recorded grant (ServerConnection.TrustIsLegacy) and whose Id is not acknowledged yet (SB-20: acknowledged Ids, not
+   one bool, so a legacy record that appears later is listed on its own). Parameter-only; the caller passes
+   ServerCertificateTrust.LegacyNoticeList. "Got it" shows only for a caller who may change server records; its effect
+   is ServerCertificateTrust.AcknowledgeLegacyNotice. Guard: ServersLegacyTrustNoticeTests. *@
+@if (Legacy is { Count: > 0 })
+{
+    <div class="status-message warning" role="status" data-legacy-trust-notice="1">
+        These servers were added before certificate checking and still skip it:
+        @string.Join(", ", Legacy.Select(c => c.ServerNames)). They keep working as before.
+        To check a server's certificate, edit it and untick "Trust this server's certificate".
+        @if (CanAck)
+        {
+            <button type="button" class="btn btn-sm" @onclick="OnAck">Got it</button>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public IReadOnlyList<ServerConnection>? Legacy { get; set; }
+
+    /// <summary>True when the caller holds manage_servers.</summary>
+    [Parameter] public bool CanAck { get; set; }
+
+    [Parameter] public EventCallback OnAck { get; set; }
+}

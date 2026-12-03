@@ -1,0 +1,244 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using ApexCharts
+@using SQLTriage.Data.Services
+@using System.Linq
+@using System.Collections.Generic
+@inject IChartThemeService ChartTheme
+@implements IDisposable
+
+@* Lane resource-history-capture (2026-11-20): one history lane. Series of kind area or line with a NULLABLE y, drawn with
+   straight segments, NOT stacked; a null y is a gap, and the line and the areas break there (R2, R8). Blazor-ApexCharts
+   3.5.0 writes a null Y as null (DataPoint.Y carries JsonIgnore(Condition = Never)), so the gap reaches the chart.
+   TimeSeriesChart and ChartThemeService are unchanged: this component overrides only its own options object, in
+   ApplyLaneOptions (guard: HistoryLaneChartMappingTests.The_lane_options_are_straight_not_stacked_and_top_at_y_max).
+   Census: RbacComponentGateCensusTests (its two IChartThemeService edges). Tests: HistoryLaneChartMappingTests. *@
+
+<div class="chart-panel chart-panel--timeseries"
+     role="img"
+     aria-label="@(!string.IsNullOrEmpty(Title) ? $"History chart showing {Title}" : "History chart")">
+    @if (!string.IsNullOrEmpty(Title))
+    {
+        <div class="chart-title">@Title</div>
+    }
+
+    @if (Series is { Count: > 0 })
+    {
+        <ApexChart TItem="LanePoint"
+                   @key="_chartKey"
+                   Height="@Height"
+                   Options="@GetChartOptions()">
+            @foreach (var s in Series)
+            {
+                <ApexPointSeries TItem="LanePoint"
+                                 Items="@s.Points"
+                                 Name="@s.Name"
+                                 SeriesType="@(s.Kind == LaneKind.Area ? SeriesType.Area : SeriesType.Line)"
+                                 XValue="@(p => p.Time)"
+                                 YValue="@(p => p.Y)" />
+            }
+        </ApexChart>
+    }
+    else
+    {
+        <div class="chart-empty">No data available</div>
+    }
+</div>
+
+@code {
+    /// <summary>The whole machine's colour (violet). Later lanes reuse it.</summary>
+    public const string WholeMachineColor = "#6250d6";
+
+    /// <summary>SQL Server's colour (blue). Later lanes reuse it.</summary>
+    public const string SqlServerColor = "#2a78d6";
+
+    /// <summary>The drive lane's "ms per read" colour (teal). Lane live-timeline-drive-capture-4c.</summary>
+    public const string DriveReadColor = "#1c9a8f";
+
+    /// <summary>The drive lane's "ms per write" colour (amber).</summary>
+    public const string DriveWriteColor = "#d9822b";
+
+    public enum LaneKind { Area, Line }
+
+    /// <summary>One point: a bucket's start (UTC) and its value, null where the bucket has no row (a gap).</summary>
+    public sealed record LanePoint(DateTime Time, decimal? Y);
+
+    /// <summary>One series, drawn in list order (the first is drawn behind the rest).</summary>
+    public sealed record LaneSeries(string Name, LaneKind Kind, string Color, double Opacity, IReadOnlyList<LanePoint> Points);
+
+    /// <summary>The CPU lane for one server and range: its series, whether the server reports the whole machine (G5), and
+    /// whether any bucket holds a row (G4).</summary>
+    public sealed record CpuLane(IReadOnlyList<LaneSeries> Series, bool WholeMachineReported, bool HasData, int Buckets);
+
+    /// <summary>The drive lane for one server, drive and range (lane live-timeline-drive-capture-4c, step 4c): its two
+    /// series, whether any bucket holds a row, the file reads of the range that could not be placed on a drive, and the
+    /// drive's size and free space as last mapped, with that mapping's server time (UTC).</summary>
+    public sealed record DriveLane(IReadOnlyList<LaneSeries> Series, bool HasData, int Buckets, long FilesUnplaced,
+        long? TotalBytes, long? AvailableBytes, DateTime? FreeUtc);
+
+    [Parameter] public string Title { get; set; } = "";
+    [Parameter] public IReadOnlyList<LaneSeries>? Series { get; set; }
+    [Parameter] public string YAxisUnit { get; set; } = "";
+    [Parameter] public int Height { get; set; } = 260;
+    /// <summary>The y axis' top, or null for the chart's own scale (the CPU lane passes 100).</summary>
+    [Parameter] public decimal? YMax { get; set; }
+
+    private ApexChartOptions<LanePoint>? _cachedOptions;
+    private string _chartKey = Guid.NewGuid().ToString();
+    private string _lastSeriesKey = "";
+
+    /// <summary>
+    /// Every bucket from the one holding <paramref name="fromUtc"/> to the one holding <paramref name="toUtc"/>: hours, or
+    /// UTC days. The mapping below gives each a point, so a bucket with no row is a null point (G2).
+    /// </summary>
+    internal static List<DateTime> GetBuckets(DateTime fromUtc, DateTime toUtc, bool hourly)
+    {
+        static DateTime Hour(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, 0, 0, DateTimeKind.Utc);
+        var start = hourly ? Hour(fromUtc) : DateTime.SpecifyKind(fromUtc.Date, DateTimeKind.Utc);
+        var end = hourly ? Hour(toUtc) : DateTime.SpecifyKind(toUtc.Date, DateTimeKind.Utc);
+        var step = hourly ? TimeSpan.FromHours(1) : TimeSpan.FromDays(1);
+        var list = new List<DateTime>();
+        for (var b = start; b <= end; b += step) list.Add(b);
+        return list;
+    }
+
+    /// <summary>
+    /// THE GAP RULE (R2, G2): one point per bucket, in bucket order; a bucket with no value is a NULL point, never skipped,
+    /// never zero and never carried, so the chart breaks there. Guard: HistoryLaneChartMappingTests.
+    /// </summary>
+    internal static List<LanePoint> GetFilledPoints(IReadOnlyList<DateTime> buckets, IReadOnlyDictionary<DateTime, decimal?> values)
+        => buckets.Select(b => new LanePoint(b, values.TryGetValue(b, out var y) ? y : null)).ToList();
+
+    /// <summary>
+    /// The CPU lane from the store's points (HistoricalPerformanceService.TryGetCpuHistory): area "Whole machine" (BusyAvg)
+    /// first, area "SQL Server" (SqlAvg) over it, line "Busiest minute" (BusyMax). When no point reports the whole machine
+    /// (a Linux server, G5) the whole-machine area is left out and the line is SQL Server's busiest minute (SqlMax).
+    /// </summary>
+    internal static CpuLane GetCpuLane(IReadOnlyList<CpuHistoryPoint> points, DateTime fromUtc, DateTime toUtc, bool hourly)
+    {
+        var buckets = GetBuckets(fromUtc, toUtc, hourly);
+        if (points.Count == 0) return new CpuLane(Array.Empty<LaneSeries>(), false, false, buckets.Count);
+        var byBucket = points.GroupBy(p => p.BucketUtc).ToDictionary(g => g.Key, g => g.First());
+        var whole = points.Any(p => p.BusyAvg.HasValue);
+        IReadOnlyDictionary<DateTime, decimal?> Values(Func<CpuHistoryPoint, double?> pick) =>
+            byBucket.ToDictionary(kv => kv.Key, kv => pick(kv.Value) is { } v ? (decimal?)Math.Round((decimal)v, 1) : null);
+
+        var series = new List<LaneSeries>();
+        if (whole)
+            series.Add(new LaneSeries("Whole machine", LaneKind.Area, WholeMachineColor, 0.45, GetFilledPoints(buckets, Values(p => p.BusyAvg))));
+        series.Add(new LaneSeries("SQL Server", LaneKind.Area, SqlServerColor, 1.0, GetFilledPoints(buckets, Values(p => p.SqlAvg))));
+        series.Add(new LaneSeries("Busiest minute", LaneKind.Line, whole ? WholeMachineColor : SqlServerColor, 1.0,
+            GetFilledPoints(buckets, Values(p => whole ? p.BusyMax : p.SqlMax))));
+        return new CpuLane(series, whole, true, buckets.Count);
+    }
+
+    /// <summary>
+    /// The drive lane from the store's points (HistoricalPerformanceService.TryGetDriveHistory): line "ms per read"
+    /// (StallReadMs / Reads) and line "ms per write" (StallWriteMs / Writes), each per bucket. A bucket with NO reads has no
+    /// "ms per read" value, and one with zero writes no "ms per write": a null point, a gap, never 0 (invariant I7, row S22);
+    /// a bucket with no row is a gap in both (G2). No colour thresholds. Guard: HistoryLaneChartMappingTests.
+    /// </summary>
+    internal static DriveLane GetDriveLane(IReadOnlyList<DriveHistoryPoint> points, DateTime fromUtc, DateTime toUtc, bool hourly)
+    {
+        var buckets = GetBuckets(fromUtc, toUtc, hourly);
+        if (points.Count == 0) return new DriveLane(Array.Empty<LaneSeries>(), false, buckets.Count, 0, null, null, null);
+        var byBucket = points.GroupBy(p => p.BucketUtc).ToDictionary(g => g.Key, g => g.First());
+        IReadOnlyDictionary<DateTime, decimal?> Values(Func<DriveHistoryPoint, long> ops, Func<DriveHistoryPoint, long> stallMs) =>
+            byBucket.ToDictionary(kv => kv.Key, kv => ops(kv.Value) > 0 ? (decimal?)Math.Round((decimal)stallMs(kv.Value) / ops(kv.Value), 2) : null);
+
+        var series = new List<LaneSeries>
+        {
+            new("ms per read", LaneKind.Line, DriveReadColor, 1.0, GetFilledPoints(buckets, Values(p => p.Reads, p => p.StallReadMs))),
+            new("ms per write", LaneKind.Line, DriveWriteColor, 1.0, GetFilledPoints(buckets, Values(p => p.Writes, p => p.StallWriteMs))),
+        };
+        var newest = points.Where(p => p.FreeUtc.HasValue).OrderBy(p => p.BucketUtc).LastOrDefault();
+        return new DriveLane(series, true, buckets.Count, points.Sum(p => p.FilesUnplaced), newest?.TotalBytes, newest?.AvailableBytes, newest?.FreeUtc);
+    }
+
+    /// <summary>What the Drives block says for a server with no drive row in the range (design ruling C2-6): the newest
+    /// drive read was refused the volume map (vol_status 4), or its io read failed (io_status 2), or nothing is stored yet.
+    /// No cadence in the text (C1-16).</summary>
+    internal static string GetDriveEmptyText(DriveVolumes volumes, string server) =>
+        volumes.VolStatus == 4 ? $"Drive history needs VIEW ANY DEFINITION on {server}."
+        : volumes.IoStatus == 2 ? $"Drive history could not be read on {server}."
+        : $"No drive history yet for {server}";
+
+    /// <summary>The line under the drive chart: "Free: 118.2 GB of 476.3 GB, at 2026-12-03 01:40 UTC", from the newest
+    /// point that carries a mapping; null when no point does.</summary>
+    internal static string? GetDriveFreeText(DriveLane lane) =>
+        lane is { TotalBytes: { } total, AvailableBytes: { } available, FreeUtc: { } at }
+            ? $"Free: {GetBytesText(available)} of {GetBytesText(total)}, at {at.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC"
+            : null;
+
+    internal static string GetBytesText(long bytes)
+    {
+        string[] units = { "B", "KB", "MB", "GB", "TB", "PB" };
+        double value = bytes;
+        var unit = 0;
+        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
+        return value.ToString(unit == 0 ? "0" : "0.0", System.Globalization.CultureInfo.InvariantCulture) + " " + units[unit];
+    }
+
+    private ApexChartOptions<LanePoint> GetChartOptions() => _cachedOptions ??= BuildChartOptions();
+
+    private ApexChartOptions<LanePoint> BuildChartOptions()
+    {
+        // The shared theme (palette, dark mode, grid, tooltip, datetime axis); then this lane's own.
+        var opts = ChartTheme.GetLineOptions<LanePoint>("", YAxisUnit);
+        ApplyLaneOptions(opts, Series ?? Array.Empty<LaneSeries>(), YMax);
+        return opts;
+    }
+
+    /// <summary>
+    /// R8: this lane's own options over the shared theme's: straight segments (the theme draws Curve.Smooth), NOT stacked
+    /// (the whole machine is plotted behind SQL Server), one colour and fill opacity per series in draw order, and the
+    /// y axis from 0 to <paramref name="yMax"/> when one is given. Guard:
+    /// HistoryLaneChartMappingTests.The_lane_options_are_straight_not_stacked_and_top_at_y_max.
+    /// </summary>
+    internal static void ApplyLaneOptions(ApexChartOptions<LanePoint> opts, IReadOnlyList<LaneSeries> series, decimal? yMax)
+    {
+        opts.Chart.Stacked = false;
+        opts.Chart.Zoom = new Zoom { Enabled = true };
+        opts.Stroke.Curve = Curve.Straight;
+        opts.Stroke.Width = series.Select(s => s.Kind == LaneKind.Area ? 1.0 : 2.0).ToList();
+        opts.Colors = series.Select(s => s.Color).ToList();
+        opts.Fill = new Fill { Type = FillType.Solid, Opacity = series.Select(s => s.Opacity).ToList() };
+        if (yMax is { } max && opts.Yaxis is { Count: > 0 })
+        {
+            opts.Yaxis[0].Min = 0;
+            opts.Yaxis[0].Max = max;
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        _cachedOptions = null;
+        var key = string.Join(",", (Series ?? Array.Empty<LaneSeries>()).Select(s => s.Name + ":" + s.Points.Count));
+        if (key != _lastSeriesKey)
+        {
+            _lastSeriesKey = key;
+            _chartKey = Guid.NewGuid().ToString();
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        ChartTheme.OnChartThemeChanged += HandleThemeChanged;
+    }
+
+    private void HandleThemeChanged()
+    {
+        // K16: the theme service raises this on the thread that changed the theme; the chart key is read by the
+        // markup, so it changes on the dispatcher only (EventSubscriptionDispatcherCensusTests).
+        InvokeAsync(() =>
+        {
+            _cachedOptions = null;
+            _chartKey = Guid.NewGuid().ToString();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        ChartTheme.OnChartThemeChanged -= HandleThemeChanged;
+    }
+}

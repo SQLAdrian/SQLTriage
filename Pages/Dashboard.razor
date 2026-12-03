@@ -1,0 +1,22 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@page "/dashboard/{DashboardId}"
+@using SQLTriage.Components.Dashboards
+<PageTitle>SQLTriage - Dashboard</PageTitle>
+<div class="dashboard-page">
+    @* /dashboard/live renders here WITHOUT LiveDashboard.razor, so the panel is rendered here too (R-M2), inside the
+       dashboard below its toolbar (fix round 1, F5). One DynamicDashboard either way, so moving between dashboards
+       re-parameterises it rather than rebuilding it. *@
+    <DynamicDashboard DashboardId="@DashboardId"
+                      TopContent="@(string.Equals(DashboardId, "live", StringComparison.OrdinalIgnoreCase) ? PainNow : null)" />
+</div>
+
+@code {
+    [Parameter]
+    public string DashboardId { get; set; } = "";
+
+    private static readonly RenderFragment PainNow = builder =>
+    {
+        builder.OpenComponent<PainNowPanel>(0);
+        builder.CloseComponent();
+    };
+}

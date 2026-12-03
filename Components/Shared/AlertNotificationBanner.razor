@@ -1,0 +1,123 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using SQLTriage.Data
+@using SQLTriage.Data.Services
+@inject AlertDefinitionService Definitions
+@inject NotificationChannelService Channels
+@inject SQLTriage.Data.Services.AppUserState UserState
+@inject AuditLogService AuditLog
+@inject ToastService Toast
+@inject ServerConnectionManager ConnectionManager
+
+@* Lane service-first-U3 (INV-E2, the 0327 ruling, E28a). Which parts show is decided by
+   AlertNotificationDefaults.Compute; the writes go through AlertNotificationDefaults (Decide,
+   SetCommunityChecks), which refuse a damaged store. Every part renders only for manage_alerts (the shell's
+   manage_alerts gate wraps them), and every handler re-checks it.
+   Guards: AlertNotificationDefaultsTests, AlertNotificationBannerRenderTests and NowhereToGoRoutingBannerTests. *@
+<ShellGate Permission="manage_alerts">
+    @if (BuildModules.Operations)
+    {
+        var state = State;
+        @if (state.ShowRecommended)
+        {
+            <div class="free-state-banner" role="status">
+                <span class="free-state-banner-icon"><i class="fa-solid fa-bell"></i></span>
+                <span class="free-state-banner-text">
+                    <strong>Recommended notification settings.</strong>
+                    Cause alerts, such as CPU, memory and latency counters, stop sending notifications unless their
+                    Critical threshold is crossed; they are still recorded and shown. Every alert that sends a
+                    notification also goes by email, when email is set up.
+                </span>
+                <button class="free-state-banner-link" @onclick="() => DecideAsync(true)">Accept</button>
+                <button class="free-state-banner-link" @onclick="() => DecideAsync(false)">Keep current settings</button>
+                <button class="free-state-banner-link" @onclick="RemindLater">Remind me later</button>
+            </div>
+        }
+        @if (state.ShowNowhereToGo)
+        {
+            <div class="free-state-banner" role="status">
+                <span class="free-state-banner-icon"><i class="fa-solid fa-triangle-exclamation"></i></span>
+                <span class="free-state-banner-text">
+                    @if (state.NoChannelOn)
+                    {
+                        <text>Alerts are running and no notification channel is switched on, so nobody is told when one fires.</text>
+                    }
+                    else
+                    {
+                        @AlertNotificationDefaults.NowhereText(state.AlertsReachingNowhere)
+                    }
+                </span>
+                <a class="free-state-banner-link" href="@RouteConstants.AlertingConfig">Set up a channel</a>
+                <button class="free-state-banner-link" @onclick="DismissNowhere">Dismiss</button>
+            </div>
+        }
+    }
+    @if (BuildModules.Community)
+    {
+        @if (State.ShowCommunityOptIn)
+        {
+            <div class="free-state-banner" role="status">
+                <span class="free-state-banner-icon"><i class="fa-solid fa-bell-slash"></i></span>
+                <span class="free-state-banner-text">
+                    Background checks and pop-up alerts are now off in the free edition until you switch them on.
+                </span>
+                <button class="free-state-banner-link" @onclick="() => SwitchCommunityAsync(true)">Switch on</button>
+                <button class="free-state-banner-link" @onclick="() => SwitchCommunityAsync(false)">Keep off</button>
+            </div>
+        }
+    }
+</ShellGate>
+
+@code {
+    private bool _remindLater;
+    private bool _nowhereDismissed;
+    private bool _existingInstall;
+
+    private bool MayManageAlerts => UserState.IsAuthorized("manage_alerts");
+
+    // The nowhere part counts the enabled alerts whose firing route reaches no channel, through the dispatcher's own
+    // judgement (NotificationChannelService.RouteVerdict), not whether any channel is on (lane
+    // bundle-alert-channels-and-sealed-secrets A1). Guard: NowhereToGoRoutingBannerTests.
+    private AlertBannerState State
+    {
+        get
+        {
+            var defaults = Definitions.GetGlobalDefaults();
+            var nowhere = AlertNotificationDefaults.CountReachingNowhere(Definitions.GetEnabledAlerts(), defaults.EmailNotifyingAlerts,
+                Channels.RouteVerdict);
+            return AlertNotificationDefaults.Compute(defaults, nowhere, _remindLater, _nowhereDismissed,
+                BuildModules.Community, _existingInstall);
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        // "Existing install" (E28a): at least one server configured when the shell starts.
+        _existingInstall = ConnectionManager.GetConnections().Any();
+    }
+
+    private void RemindLater() => _remindLater = true;       // this circuit only
+
+    private void DismissNowhere() => _nowhereDismissed = true; // this circuit only
+
+    private Task DecideAsync(bool accept)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning("Insufficient permissions. Changing alert notification settings needs the manage alerts permission."); return Task.CompletedTask; }
+        var (outcome, refusal) = AlertNotificationDefaults.Decide(Definitions, AuditLog, accept, UserState.IdentityKey);
+        Report(outcome, refusal, accept ? "Recommended notification settings are on." : "Your current notification settings are kept.");
+        return Task.CompletedTask;
+    }
+
+    private Task SwitchCommunityAsync(bool on)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning("Insufficient permissions. Changing background checks needs the manage alerts permission."); return Task.CompletedTask; }
+        var (outcome, refusal) = AlertNotificationDefaults.SetCommunityChecks(Definitions, AuditLog, on, UserState.IdentityKey);
+        Report(outcome, refusal, on ? "Background checks and pop-up alerts are on." : "Background checks and pop-up alerts stay off.");
+        return Task.CompletedTask;
+    }
+
+    private void Report(StoreWriteOutcome outcome, string? refusal, string saved)
+    {
+        if (outcome == StoreWriteOutcome.Saved) Toast.ShowSuccess(saved);
+        else Toast.ShowError("Nothing was saved. The alert settings file could not be written. " + (refusal ?? "Check the log, then try again."));
+    }
+}

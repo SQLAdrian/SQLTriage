@@ -1,0 +1,151 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@*
+    "Cancel a hard-coded FAST n hint" (lane hint-override, stage 1, A3): a review-only script generator on the
+    Query Store page, in the MaintenanceScriptService pattern. The app runs only the read-only diagnose SELECTs
+    (HintOverrideScriptService.GenerateAsync) to compute the cancelled-runs verdict; the script is text the user
+    copies or downloads, and nothing here executes it. The verdict always shows first (I-4). The verdict and the
+    script's structure are pinned by HintOverrideScriptServiceTests; this component has no render test of its own.
+    Gated with the Query Store page and the other live-monitoring pages (buildprofile.targets).
+*@
+@inject HintOverrideScriptService HintOverride
+@inject ServerConnectionManager ConnectionManager
+@inject AppUserState UserState
+@inject IJSRuntime JS
+
+<details class="settings-group hint-override" data-hint-override="panel">
+    <summary class="settings-group-header">
+        <i class="fa-solid fa-file-code" aria-hidden="true"></i> Cancel a hard-coded FAST n hint (script only)
+    </summary>
+    <p class="text-xs text-app-text-secondary hint-override-intro">
+        Some apps send queries with OPTION (FAST n). This builds a script a DBA can run to make SQL Server ignore that
+        hint for one Query Store query. It first reads how the query's runs ended, and says "do not apply" when the
+        app cancels the runs itself. SQLTriage never runs the script.
+    </p>
+
+    @if (!MayGenerateScripts)
+    {
+        <p class="text-xs text-app-text-secondary" data-hint-override="denied">Building the script needs the Operator or Admin role.</p>
+    }
+    else
+    {
+        <div class="hint-override-form">
+            <label class="text-xs text-app-text-secondary">Server:</label>
+            <select class="toolbar-select" @bind="_serverKey">
+                @foreach (var (key, label) in ServerOptions())
+                {
+                    <option value="@key">@label</option>
+                }
+            </select>
+            <label class="text-xs text-app-text-secondary">Database:</label>
+            <input class="dba-param-input hint-override-db" @bind="_database" placeholder="the app's database" />
+            <label class="text-xs text-app-text-secondary">Query ID:</label>
+            <input type="number" class="dba-param-input hint-override-id" @bind="_queryId" min="1" />
+            <label class="text-xs text-app-text-secondary">Plan ID:</label>
+            <input type="number" class="dba-param-input hint-override-id" @bind="_planId" min="1" />
+            <button class="btn btn-primary btn-sm" @onclick="Build" disabled="@(_busy || !CanBuild)">
+                @if (_busy)
+                {
+                    <span><i class="fa-solid fa-spinner fa-spin"></i> Reading Query Store</span>
+                }
+                else
+                {
+                    <span><i class="fa-solid fa-file-code"></i> Build script</span>
+                }
+            </button>
+        </div>
+
+        @if (_result is not null)
+        {
+            <div class="hint-override-verdict" data-hint-override="verdict">
+                <strong>Verdict:</strong> @_result.VerdictText
+            </div>
+            @if (_result.RefusalText is not null)
+            {
+                <div class="maint-alert maint-alert-danger" data-hint-override="refusal">
+                    <i class="fa-solid fa-circle-xmark"></i> @_result.RefusalText
+                </div>
+            }
+            @if (_result.Script is not null)
+            {
+                <div class="hint-override-actions">
+                    <button class="btn btn-sm btn-secondary" @onclick="Copy">
+                        <i class='fa-solid @(_copied ? "fa-check" : "fa-copy")'></i> @(_copied ? "Copied" : "Copy")
+                    </button>
+                    <button class="btn btn-sm btn-secondary" @onclick="Download">
+                        <i class="fa-solid fa-download"></i> Download
+                    </button>
+                </div>
+                <pre class="maint-script-block" data-hint-override="script">@_result.Script</pre>
+            }
+        }
+    }
+</details>
+
+@code {
+    private bool MayGenerateScripts => UserState.IsAuthorized("run_scripts");
+
+    private string _serverKey = "";
+    private string _database = "";
+    private long? _queryId;
+    private long? _planId;
+    private bool _busy;
+    private bool _copied;
+    private HintOverrideScriptService.HintOverrideResult? _result;
+
+    private bool CanBuild =>
+        !string.IsNullOrEmpty(_serverKey) && !string.IsNullOrWhiteSpace(_database) && _queryId > 0 && _planId > 0;
+
+    /// <summary>One option per server of every enabled connection, keyed by connection id and server name, so the
+    /// service never looks a connection up by a bare name.</summary>
+    private IEnumerable<(string Key, string Label)> ServerOptions() =>
+        ConnectionManager.GetEnabledConnections()
+            .SelectMany(c => c.GetServerList().Select(s => (c.Id + "|" + s, s)));
+
+    protected override void OnInitialized()
+    {
+        var current = ConnectionManager.CurrentServer;
+        if (current is not null)
+        {
+            var first = current.GetServerList().FirstOrDefault();
+            if (first is not null) _serverKey = current.Id + "|" + first;
+            _database = current.Database ?? "";
+        }
+        if (string.IsNullOrEmpty(_serverKey))
+            _serverKey = ServerOptions().Select(o => o.Key).FirstOrDefault() ?? "";
+    }
+
+    private async Task Build()
+    {
+        if (!MayGenerateScripts || !CanBuild) return;
+        var split = _serverKey.IndexOf('|');
+        if (split <= 0) return;
+        _busy = true;
+        _result = null;
+        try
+        {
+            _result = await HintOverride.GenerateAsync(
+                _serverKey[..split], _serverKey[(split + 1)..], _database.Trim(), _queryId!.Value, _planId!.Value);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task Copy()
+    {
+        if (_result?.Script is null) return;
+        await JS.InvokeVoidAsync("navigator.clipboard.writeText", _result.Script);
+        _copied = true;
+        StateHasChanged();
+        await Task.Delay(2000);
+        _copied = false;
+        StateHasChanged();
+    }
+
+    private async Task Download()
+    {
+        if (_result?.Script is null) return;
+        await JS.InvokeVoidAsync("downloadFile", _result.FileName, _result.Script, "text/plain;charset=utf-8");
+    }
+}

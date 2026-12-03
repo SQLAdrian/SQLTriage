@@ -1,0 +1,2331 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@page "/alerts"
+<PageTitle>SQLTriage - Alerts</PageTitle>
+@using SQLTriage.Data
+@using SQLTriage.Data.Models
+@using SQLTriage.Data.Services
+@using Microsoft.AspNetCore.Components
+@using Serilog
+@inject AlertDefinitionService Definitions
+@inject AlertEvaluationService Engine
+@inject AlertHistoryService History
+@inject AlertTemplateService Templates
+@inject NotificationChannelService ChannelService
+@inject ToastService Toast
+@inject ServerConnectionManager ConnectionManager
+@inject GlobalInstanceSelector InstanceSelector
+@inject XEventService XEventService
+@inject IJSRuntime JS
+@inject SQLTriage.Data.Services.INoPantsGate NoPants
+@inject AlertBaselineService Baseline
+@inject SQLTriage.Data.Services.AppUserState UserState
+@inject AuditLogService AuditLog
+@inject Microsoft.Extensions.Logging.ILogger<Alerts> Logger
+@using System.Data
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+
+<div class="settings-page" style="max-width: 1400px;">
+
+<!-- Styles extracted to wwwroot/css/Alerts.css 2026-05-11 (CLAUDE.md convention). -->
+    <LiveDataOffNotice DeferredOnly="true" />   @* lane desktop-defers-to-service (INV-DS5) *@
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+        <h2 style="margin: 0;">Alerts</h2>
+        <div style="display: flex; gap: 8px; align-items: center;">
+            @if (_dryRun)
+            {
+                <span class="severity-badge severity-warning" style="font-size: 12px; padding: 4px 10px;">
+                    DRY RUN
+                </span>
+            }
+            @* UI-01 (K7): with no alert definition in force the badge never reads "Engine Running" alone. *@
+            <span class="severity-badge @(Engine.IsRunning ? (Definitions.IsStoreDamaged ? "severity-critical" : "severity-info") : "")"
+                  style="font-size: 12px; padding: 4px 10px;">
+                @EngineBadgeText(Engine.IsRunning, Definitions.IsStoreDamaged)
+            </span>
+            <label class="toggle-label" style="font-size: 12px;">
+                <input type="checkbox" checked="@_dryRun" @onchange="ToggleDryRun" disabled="@(!MayManageAlerts)" />
+                Dry Run
+            </label>
+            <button class="settings-btn" @onclick="ToggleEngine" disabled="@(!MayManageAlerts)">
+                @(Engine.IsRunning ? "Stop" : "Start")
+            </button>
+            <button class="settings-btn" @onclick="RunNow" disabled="@(!Engine.IsRunning || !MayManageAlerts)">
+                Run Now
+            </button>
+        </div>
+    </div>
+
+    @* The controls above are disabled rather than left live to refuse on click. Starting and
+       stopping the engine, forcing a cycle of it, and switching Dry Run all change what this
+       install does for every user of it: Dry Run is a write to the singleton engine, and while it
+       is on nothing notifies and nothing is written to alert history, for everyone. *@
+    @if (!MayManageAlerts)
+    {
+        <div class="rb-watermark-notice" role="note" style="margin-bottom: 12px; font-size: 12px;">
+            <i class="fa-solid fa-lock" style="color: var(--orange); margin-right: 6px;"></i>
+            Starting, stopping and running the alert engine, and switching Dry Run, are restricted
+            to Admin users. Alerts on this page are still readable, and acknowledging one needs the
+            Operator role.
+        </div>
+    }
+
+    @* UI-01 (K7, A3 gate): alert-definitions.json exists and did not load, so no alert is in force and none can fire.
+       The notice stands above the tabs, so it is on every tab. Census: AlertDefinitionsDamagedNoticeCensusTests.
+       No inline style (round A3-2): the class carries the spacing, so UiDebtRatchetTests' count for this page does not grow. *@
+    @if (Definitions.IsStoreDamaged)
+    {
+        <div class="rb-watermark-notice" role="alert">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            @DefinitionsDamagedNotice(Definitions)
+        </div>
+    }
+
+    <BaselineSeedingProgress />
+
+    @* eval-failure-visible: a page-level "N alerts cannot be evaluated" panel, above the tabs so an
+       operator sees an unmeasurable condition the moment they open Alerts, on whichever tab. *@
+    <EvalFailurePanel />
+
+    <!-- Tab Navigation -->
+    <div style="display: flex; gap: 2px; margin-bottom: 16px; border-bottom: 1px solid var(--border);">
+        <button class="alert-tab @(_activeTab == "active" ? "active" : "")" @onclick='() => _activeTab = "active"'>
+            Active Alerts
+            @* alerts-r2-07: the badge and heading below count _activeAlerts (Active AND Acknowledged
+               rows — exactly what the table renders), not Engine.ActiveCount (Active only). After
+               AutoAcknowledge or "Acknowledge All" moved every row to Acknowledged, the old count read
+               0 over a table full of rendered rows. *@
+            @if (_activeAlerts.Count > 0)
+            {
+                <span class="alert-badge">@_activeAlerts.Count</span>
+            }
+        </button>
+        <button class="alert-tab @(_activeTab == "config" ? "active" : "")" @onclick='() => _activeTab = "config"'>
+            Configuration
+        </button>
+        <button class="alert-tab @(_activeTab == "history" ? "active" : "")" @onclick='() => _activeTab = "history"'>
+            History
+        </button>
+        <button class="alert-tab @(_activeTab == "definitions" ? "active" : "")" @onclick='() => _activeTab = "definitions"'>
+            Alert Definitions
+        </button>
+        <button class="alert-tab @(_activeTab == "templates" ? "active" : "")" @onclick='() => _activeTab = "templates"'>
+            Templates
+        </button>
+    </div>
+
+    <!-- Active Alerts Tab -->
+    @if (_activeTab == "active")
+    {
+        <div class="settings-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <h3 style="margin: 0;">Active Alerts (@_activeAlerts.Count)</h3>
+                @* Acknowledge All stays gated on the count of alerts that can actually be
+                   acknowledged (Active only); acknowledging an already-acknowledged row is a no-op. *@
+                @if (_activeAlertCount > 0)
+                {
+                    <button class="settings-btn" style="font-size: 12px; padding: 4px 12px;"
+                            disabled="@ServiceOwnsAck" title="@(ServiceOwnsAck ? HostRole.HostOwnsAcknowledgement() : null)"
+                            @onclick="AcknowledgeAll">Acknowledge All</button>
+                }
+            </div>
+
+            @if (_activeAlerts.Count == 0)
+            {
+                @* alerts-r2-08: "no active alerts" is only "all clear" when something actually
+                   measured. An empty set also happens with the engine stopped, before the first
+                   tick, or with every query erroring — none of which is a clean result. Mirror the
+                   Unknown arm AlertsNoc already uses instead of a blanket reassurance. *@
+                @if (!Engine.IsRunning)
+                {
+                    <p style="color: var(--orange); text-align: center; padding: 40px 0;">
+                        The alert engine is stopped. No conditions are being measured, so this is not a
+                        clean result. Start the engine to evaluate alerts.
+                    </p>
+                }
+                else
+                {
+                    @* framework-m5 (M6 row; gate-1 F2): the guard prints the all-clear only with the whole proof: running, first
+                       tick completed, and no failing alert evaluation (EvaluationFailures, the count AlertsNoc's Unknown reads). *@
+                    var withinThresholds = CleanClaimGuard.Render(CleanClaimKind.AlertsWithinThresholds,
+                        Engine.IsRunning && Engine.HasCompletedEvaluation && Engine.EvaluationFailures.Count == 0,
+                        !Engine.HasCompletedEvaluation ? "the alert engine has not completed its first evaluation yet"
+                            : $"{Engine.EvaluationFailures.Count} alert check(s) could not run");
+                    <p style="color: @(withinThresholds.Clean ? "var(--text-muted)" : "var(--orange)"); text-align: center; padding: 40px 0;">
+                        @withinThresholds.Text
+                    </p>
+                }
+            }
+            else
+            {
+                <table class="results-table" style="width: 100%;">
+                    <thead>
+                        <tr>
+                            <th style="width: 50px;">Sev</th>
+                            <th>Alert</th>
+                            <th>Server</th>
+                            <th>Value</th>
+                            <th>Hits</th>
+                            <th>First Seen</th>
+                            <th>Last Seen</th>
+                            <th style="width: 100px;">Status</th>
+                            <th style="width: 60px;"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var alert in PagedAlerts)
+                        {
+                            <tr class="alert-row alert-row-@alert.Severity.ToLower() @(alert.Severity == "Critical" ? "pulse" : "")">
+                                <td>
+                                    <span class="severity-badge severity-@(alert.Severity.ToLower())"
+                                          style="font-size: 10px; padding: 2px 6px;">
+                                        @alert.Severity.Substring(0,1)
+                                    </span>
+                                </td>
+                                <td>
+                                    <div style="font-weight: 500;">@alert.AlertName@if (alert.NotifyWithheld) { <span class="severity-badge cause-not-sent-badge" title="A cause alert while quiet cause alerts is on: recorded and shown, no notification sent.">cause, not sent</span> }</div>
+                                    <div style="font-size: 11px; color: var(--text-muted);">@alert.Message</div>
+                                </td>
+                                <td style="font-family: monospace; font-size: 12px;">@alert.ServerName</td>
+                                <td style="font-family: monospace;">@alert.LastValue.ToString("N1")</td>
+                                <td style="text-align: center;">@alert.HitCount</td>
+                                <td style="font-size: 12px;">@alert.FirstTriggered.ToLocalTime().ToString("MM/dd HH:mm")</td>
+                                <td style="font-size: 12px;">@alert.LastTriggered.ToLocalTime().ToString("MM/dd HH:mm")</td>
+                                <td>@GetStatusIcon(alert.Status.ToString())</td>
+                                <td>
+                                    @if (alert.Status == AlertStatus.Active)
+                                    {
+                                        <button class="settings-btn" style="font-size: 10px; padding: 2px 8px;"
+                                                disabled="@ServiceOwnsAck" title="@(ServiceOwnsAck ? HostRole.HostOwnsAcknowledgement() : null)"
+                                                @onclick="() => AcknowledgeOne(alert)">Ack</button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @* G-C10 (sweep 2). The table above shows one page of _activeAlerts, and this pager is
+                   the only way to reach the rest. It was missing, so every alert past the first 20
+                   was unreachable. Held by AlertsPagerAndRoutedQueryRenderTests. *@
+                @if (AlertTotalPages > 1)
+                {
+                    <div class="alerts-pager">
+                        <button class="settings-btn" disabled="@(CurrentAlertPage == 1)"
+                                @onclick="PrevAlertPage">Previous</button>
+                        <span class="alerts-pager-info">Page @CurrentAlertPage of @AlertTotalPages</span>
+                        <button class="settings-btn" disabled="@(CurrentAlertPage == AlertTotalPages)"
+                                @onclick="NextAlertPage">Next</button>
+                    </div>
+                }
+            }
+        </div>
+    }
+
+    <!-- Configuration Tab -->
+    @if (_activeTab == "config")
+    {
+        <!-- Global Settings -->
+        <div class="settings-group" style="margin-bottom: 16px;">
+            <h3 style="margin-top: 0;">Global Settings</h3>
+            @if (!MayManageAlerts)
+            {
+                <div class="rb-watermark-notice" role="note" style="margin-bottom: 12px; font-size: 12px;">
+                    <i class="fa-solid fa-lock" style="color: var(--orange); margin-right: 6px;"></i>
+                    These are shown read only. Editing them is restricted to Admin users: retention
+                    decides when alert history is deleted, and the rest apply to every user of this install.
+                </div>
+            }
+            @* K7a twin (A3 gate, ruling A3-2-R6; re-gate A3R-UI-01; round A3-4): the grid is keyed, and it shows the
+               page's own COPY of the global settings, never the service's object. Each input names its ONE field, and
+               its handler sends that field alone on a fresh copy of what the service holds. A save that did not land
+               reads the service again and gives the grid a new key, so every input in it is sent again with the value
+               the service holds: the four inputs that save through SaveGlobalDefaults and the two checkboxes that save
+               through SaveNotificationDefault. The invariant is at _globalDefaultsKey. Guard: A3FixAlertsTests. *@
+            <div @key="_globalDefaultsKey" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;">
+                <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                    <label>Reminder every (minutes)</label>
+                    <input type="number" min="@AlertGlobalRanges.ReminderMin" max="@AlertGlobalRanges.ReminderMax" disabled="@(!MayManageAlerts)" @bind="_globalDefaults.CooldownMinutes" @bind:after="() => SaveGlobalDefaults(CooldownField)" />
+                </div>
+                <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                    <label>Auto-Ack (hrs)</label>
+                    <input type="number" min="@AlertGlobalRanges.AutoAcknowledgeMin" max="@AlertGlobalRanges.AutoAcknowledgeMax" disabled="@(!MayManageAlerts)" @bind="_globalDefaults.AutoAcknowledgeHours" @bind:after="() => SaveGlobalDefaults(AutoAcknowledgeField)" />
+                </div>
+                <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                    <label>Retention (days)</label>
+                    <input type="number" min="@AlertGlobalRanges.RetentionMin" max="@AlertGlobalRanges.RetentionMax" disabled="@(!MayManageAlerts)" @bind="_globalDefaults.RetentionDays" @bind:after="() => SaveGlobalDefaults(RetentionField)" />
+                </div>
+                <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                    <label>Enabled</label>
+                    <label class="toggle-label">
+                        <input type="checkbox" disabled="@(!MayManageAlerts)" @bind="_globalDefaults.Enabled" @bind:after="() => SaveGlobalDefaults(EnabledField)" />
+                        <span>@(_globalDefaults.Enabled ? "Active" : "Disabled")</span>
+                    </label>
+                </div>
+                <div class="settings-field settings-field-stack">
+                    <label>Quiet cause alerts</label>
+                    <label class="toggle-label" title="Cause alerts such as CPU, memory and latency counters are recorded and shown, and send a notification only when they cross their Critical threshold or escalate.">
+                        <input type="checkbox" disabled="@(!MayManageAlerts)" checked="@(_globalDefaults.QuietCauseAlerts == true)" @onchange="OnQuietCauseChanged" />
+                        <span>@(_globalDefaults.QuietCauseAlerts == true ? "On" : "Off")</span>
+                    </label>
+                </div>
+                <div class="settings-field settings-field-stack">
+                    <label>Email every alert that notifies</label>
+                    <label class="toggle-label">
+                        <input type="checkbox" disabled="@(!MayManageAlerts)" checked="@(_globalDefaults.EmailNotifyingAlerts == true)" @onchange="OnEmailRouteChanged" />
+                        <span>@(_globalDefaults.EmailNotifyingAlerts == true ? "On" : "Off")</span>
+                    </label>
+                </div>
+            </div>
+        </div>
+
+        <!-- Extended Events Settings -->
+        <div class="settings-group" style="margin-bottom: 16px;">
+            <h3 style="margin-top: 0;">Extended Events (Optional)</h3>
+            <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px;">Deploy pre-configured Extended Event sessions for real-time monitoring. Sessions capture events like deadlocks and errors without polling.</p>
+            @* Deploying a session is Extended Events DDL on the connected server, so it carries the
+               same permission Pages/XEvents.razor gates the identical XEventService calls with.
+               Viewing the sessions is a read and stays open. *@
+            @if (!MayRunSessionDdl)
+            {
+                <div class="rb-watermark-notice" role="note" style="margin-bottom: 12px; font-size: 12px;">
+                    <i class="fa-solid fa-lock" style="color: var(--orange); margin-right: 6px;"></i>
+                    Deploying a session creates and starts an Extended Events session on the connected
+                    server, so it needs the Operator role. Viewing the sessions already there does not.
+                </div>
+            }
+            @* Each button reaches ONE server: the one CurrentTarget resolves (SelectedServerResolver). A
+               deploy names it in a confirm step before any DDL runs. With no server selected the buttons
+               are disabled and the handlers refuse too; nothing falls back to the first record
+               (ServerListConnectionCensusTests). *@
+            @if (CurrentTarget == null)
+            {
+                <div class="rb-watermark-notice" role="note">@NoServerSelectedNote</div>
+            }
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                @if (!NoPants.IsOpen)
+                {
+                    <div class="rb-watermark-notice np-gate-reason" role="note">Deploying a session starts a capture on the server. @NoPants.ClosedReason</div>
+                }
+                <button class="settings-btn" disabled="@(!NoPants.IsOpen || !MayRunSessionDdl || CurrentTarget == null)" @onclick="DeployComprehensiveSession">Deploy Comprehensive Session</button>@* voice-lint:allow - the label names the session this button creates, which is literally ComprehensiveMonitor on the server (line 1466) *@
+                <button class="settings-btn" disabled="@(!NoPants.IsOpen || !MayRunSessionDdl || CurrentTarget == null)" @onclick="DeployDeadlockSession">Deploy Deadlock Session</button>
+                <button class="settings-btn" disabled="@(!NoPants.IsOpen || !MayRunSessionDdl || CurrentTarget == null)" @onclick="DeployErrorSession">Deploy Error Session</button>
+                <button class="settings-btn" disabled="@(CurrentTarget == null)" @onclick="ViewSessions">View Active Sessions</button>
+            </div>
+            <div style="margin-top: 12px;">
+                <label class="toggle-label">
+                    <input type="checkbox" @bind="_useXEForAlerts" />
+                    <span>Use XE for eligible alerts (deadlocks, errors)</span>
+                </label>
+            </div>
+        </div>
+
+        <!-- Filter by category -->
+        <div style="display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap;">
+            <button class="alert-filter-btn @(_selectedCategory == null ? "active" : "")"
+                    @onclick="() => _selectedCategory = null">
+                All (@_allAlerts.Count)
+            </button>
+            @foreach (var cat in _categories)
+            {
+                var count = _allAlerts.Count(a => a.Category == cat.Id);
+                <button class="alert-filter-btn @(_selectedCategory == cat.Id ? "active" : "")"
+                        @onclick="() => _selectedCategory = cat.Id">
+                    @cat.Name (@count)
+                </button>
+            }
+        </div>
+
+        <!-- Alert definitions table -->
+        <div class="settings-group">
+            <table class="results-table" style="width: 100%;">
+                <thead>
+                    <tr>
+                        <th style="width: 40px;">On</th>
+                        <th>Alert Name</th>
+                        <th style="width: 100px;">Category</th>
+                        <th style="width: 80px;">Severity</th>
+                        <th style="width: 80px;">Warning</th>
+                        <th style="width: 80px;">Critical</th>
+                        <th style="width: 60px;">Unit</th>
+                        <th style="width: 90px;">Frequency</th>
+                        <th style="width: 50px;"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var alert in FilteredAlerts)
+                    {
+                        @* UI-02: the row is keyed, so a save that did not land redraws it (RedrawRow). *@
+                        <tr @key="RowKey(alert)" style="opacity: @(alert.Enabled ? "1" : "0.5");">
+                            <td>
+                                <input type="checkbox" checked="@alert.Enabled" disabled="@(!MayManageAlerts)"
+                                       title="@(MayManageAlerts ? null : "Switching an alert off is restricted to Admin users.")"
+                                       @onchange="e => ToggleAlert(alert, (bool)e.Value!)" />
+                            </td>
+                            <td>
+                                <div style="font-weight: 500;">@alert.Name</div>
+                                <div style="font-size: 11px; color: var(--text-muted); max-width: 350px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                                    @alert.Description
+                                </div>
+                            </td>
+                            <td style="font-size: 12px;">@GetCategoryName(alert.Category)</td>
+                            <td>
+                                <span class="severity-badge severity-@(alert.Severity.ToLower())"
+                                      style="font-size: 10px; padding: 2px 6px;">
+                                    @alert.Severity
+                                </span>
+                            </td>
+                            <td style="font-family: monospace; font-size: 12px;">
+                                @(alert.Thresholds.Warning?.ToString("N0") ?? "—")
+                            </td>
+                            <td style="font-family: monospace; font-size: 12px;">
+                                @(alert.Thresholds.Critical?.ToString("N0") ?? "—")
+                            </td>
+                            <td style="font-size: 11px; color: var(--text-muted);">@FormatUnit(alert.Unit)</td>
+                            <td style="font-size: 12px;">@FormatFrequency(alert.FrequencySeconds)<span class="alert-tier-name">@AlertCadence.DisplayName(alert.CadenceTier)</span></td>
+                            <td>
+                                <button class="settings-btn" style="font-size: 10px; padding: 2px 8px;"
+                                        @onclick="() => EditAlert(alert)">Edit</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <!-- History Tab -->
+    @if (_activeTab == "history")
+    {
+        <div class="settings-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <h3 style="margin: 0;">Alert History</h3>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <select @bind="_historyFilter" @bind:after="LoadHistory">
+                        <option value="all">All Statuses</option>
+                        <option value="active">Active</option>
+                        <option value="acknowledged">Acknowledged</option>
+                        <option value="resolved">Resolved</option>
+                    </select>
+                    <button class="settings-btn" style="font-size: 12px;" @onclick="LoadHistory">Refresh</button>
+                </div>
+            </div>
+
+            @if (_historyCapNote != null)
+            {
+                <p class="alert-history-cap-note">@_historyCapNote</p>
+            }
+            @if (_historyNote != null)
+            {
+                <p>@_historyNote</p>
+            }
+            else if (_historyRecords.Count == 0)
+            {
+                <p style="color: var(--text-muted); text-align: center; padding: 40px 0;">
+                    No alert history records found.
+                </p>
+            }
+            else
+            {
+                <table class="results-table" style="width: 100%;">
+                    <thead>
+                        <tr>
+                            <th style="width: 50px;">Sev</th>
+                            <th>Alert</th>
+                            <th>Server</th>
+                            <th>Value</th>
+                            <th>Hits</th>
+                            <th>First Triggered</th>
+                            <th>Last Triggered</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var record in _historyRecords)
+                        {
+                            <tr style="border-left: 3px solid @GetSeverityColor(record.Severity);">
+                                <td>
+                                    <span class="severity-badge severity-@(record.Severity.ToLower())"
+                                          style="font-size: 10px; padding: 2px 6px;">
+                                        @record.Severity.Substring(0,1)
+                                    </span>
+                                </td>
+                                <td>
+                                    <div style="font-weight: 500;">@record.AlertName</div>
+                                    <div style="font-size: 11px; color: var(--text-muted);">@record.Message</div>
+                                </td>
+                                <td style="font-family: monospace; font-size: 12px;">@record.ServerName</td>
+                                <td style="font-family: monospace;">@record.Value.ToString("N1")</td>
+                                <td style="text-align: center;">@record.HitCount</td>
+                                <td style="font-size: 12px;">@record.FirstTriggered.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                                <td style="font-size: 12px;">@record.LastTriggered.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                                <td>
+                                    <span class="severity-badge @GetStatusBadgeClass(record.Status)"
+                                          style="font-size: 10px; padding: 2px 6px;">
+                                        @record.Status
+                                    </span>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    }
+    <!-- Alert Definitions Tab -->
+    @if (_activeTab == "definitions")
+    {
+        <div class="settings-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <h3 style="margin: 0;">Alert Definitions</h3>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="text" placeholder="Search alerts..." @bind="_definitionsSearch" @bind:event="oninput" style="width: 240px; padding: 4px 8px; font-size: 12px;" />
+                    <select @bind="_definitionsCategoryFilter" style="width: 160px; font-size: 12px;">
+                        <option value="">All Categories</option>
+                        @foreach (var cat in _categories)
+                        {
+                            <option value="@cat.Name">@cat.Name</option>
+                        }
+                    </select>
+                    <button class="settings-btn" style="font-size: 11px; padding: 4px 12px;" @onclick="ReloadDefinitions">
+                        <i class="fa-solid fa-rotate" style="margin-right: 4px;"></i> Reload
+                    </button>
+                </div>
+            </div>
+
+            <table class="results-table" style="width: 100%; font-size: 12px;">
+                <thead>
+                        <tr>
+                            <th style="width: 50px; padding: 6px 8px; cursor: pointer;" @onclick="() => SortDefinitions(nameof(AlertDefinition.Enabled))">
+                                On
+                                @if (_definitionsSortColumn == nameof(AlertDefinition.Enabled))
+                                {
+                                    <span style="margin-left: 4px;">@(_definitionsSortAscending ? "▲" : "▼")</span>
+                                }
+                            </th>
+                            <th style="padding: 6px 8px; cursor: pointer;" @onclick="() => SortDefinitions(nameof(AlertDefinition.Name))">
+                                Alert Name
+                                @if (_definitionsSortColumn == nameof(AlertDefinition.Name))
+                                {
+                                    <span style="margin-left: 4px;">@(_definitionsSortAscending ? "▲" : "▼")</span>
+                                }
+                            </th>
+                            <th style="width: 110px; padding: 6px 8px; cursor: pointer;" @onclick="() => SortDefinitions(nameof(AlertDefinition.Category))">
+                                Category
+                                @if (_definitionsSortColumn == nameof(AlertDefinition.Category))
+                                {
+                                    <span style="margin-left: 4px;">@(_definitionsSortAscending ? "▲" : "▼")</span>
+                                }
+                            </th>
+                            <th style="width: 80px; padding: 6px 8px; cursor: pointer;" @onclick="() => SortDefinitions(nameof(AlertDefinition.Severity))">
+                                Sev
+                                @if (_definitionsSortColumn == nameof(AlertDefinition.Severity))
+                                {
+                                    <span style="margin-left: 4px;">@(_definitionsSortAscending ? "▲" : "▼")</span>
+                                }
+                            </th>
+                            <th style="width: 70px; padding: 6px 8px; text-align: right;">Warn</th>
+                            <th style="width: 70px; padding: 6px 8px; text-align: right;">Crit</th>
+                            <th style="width: 85px; padding: 6px 8px; text-align: right;">Freq</th>
+                            <th style="width: 75px; padding: 6px 8px; text-align: right;">Delay</th>
+                            <th style="width: 46px; padding: 6px 8px; text-align: center;" title="Send email when triggered"><i class="fa-solid fa-envelope" style="font-size: 11px;"></i></th>
+                            <th style="width: 50px; padding: 6px 8px;"></th>
+                        </tr>
+                </thead>
+                <tbody>
+                    @foreach (var alert in FilteredDefinitions)
+                    {
+                        @* UI-02 (K7a, A3 gate): the row is keyed. After a save that did not land the handler changes the
+                           key (RedrawRow), so the browser gets the row again with the values on disk. Without the key a
+                           control kept the value the user typed, because the model had not changed. *@
+                        <tr @key="RowKey(alert)">
+                            <td>
+                                <label style="cursor: pointer;">
+                                    <input type="checkbox" checked="@alert.Enabled" disabled="@(!MayManageAlerts)"
+                                           title="@(MayManageAlerts ? null : "Switching an alert off is restricted to Admin users.")"
+                                           @onchange="(e) => { ToggleAlert(alert, (bool)e.Value!); }" style="width: auto;" />
+                                </label>
+                            </td>
+                            <td style="font-weight: 500;">
+                                <div style="display: flex; align-items: center; gap: 6px;">
+                                    @alert.Name
+                                    @if (alert.AlwaysAlert)
+                                    {
+                                        <i class="fa-solid fa-exclamation-triangle" style="color: var(--yellow); font-size: 11px;" title="Always Alert (fires outside operational hours; maintenance windows still suppress it)"></i>
+                                    }
+                                    @if (alert.Escalate)
+                                    {
+                                        <i class="fa-solid fa-arrow-up-right-dots" style="color: var(--accent); font-size: 11px;" title="Escalation enabled"></i>
+                                    }
+                                    @if (alert.BaselineDeviationPercent > 0)
+                                    {
+                                        <i class="fa-solid fa-chart-line" style="color: var(--green); font-size: 11px;" title="Baseline deviation enabled"></i>
+                                    }
+                                </div>
+                                <div style="font-size: 10px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px;">
+                                    @alert.Description
+                                </div>
+                            </td>
+                            <td>
+                                <span class="severity-badge" style="font-size: 10px; padding: 2px 6px; background: var(--bg-tertiary);">@alert.Category</span>
+                            </td>
+                            <td style="padding: 4px 6px;">
+                                <select value="@alert.Severity" disabled="@(!MayManageAlerts)"
+                                        title="@(MayManageAlerts ? null : "Changing an alert's severity is restricted to Admin users.")"
+                                        @onchange="(e) => OnSeverityChanged(alert, e)" class="table-input-select" style="width: 80px;">
+                                    <option value="Warning">Warning</option>
+                                    <option value="Critical">Critical</option>
+                                </select>
+                            </td>
+                            <td style="padding: 4px 6px;">
+                                <input type="number" value="@alert.Thresholds.Warning" 
+                                       @onchange="(e) => OnWarningThresholdChanged(alert, e)"
+                                       class="table-input-number" style="width: 60px; text-align: right;"
+                                       placeholder="-" step="0.1" />
+                            </td>
+                            <td style="padding: 4px 6px;">
+                                <input type="number" value="@alert.Thresholds.Critical" 
+                                       @onchange="(e) => OnCriticalThresholdChanged(alert, e)"
+                                       class="table-input-number" style="width: 60px; text-align: right;"
+                                       placeholder="-" step="0.1" />
+                            </td>
+                            <td style="padding: 4px 6px;">
+                                <div style="display: flex; align-items: center; justify-content: flex-end; gap: 2px;">
+                                    <input type="number" value="@alert.FrequencySeconds" 
+                                           @onchange="(e) => OnFrequencySecondsChanged(alert, e)"
+                                           class="table-input-number" style="width: 60px; text-align: right;" min="10" />
+                                    <span class="alert-tier-name">@AlertCadence.DisplayName(alert.CadenceTier)</span>
+                                    <span style="font-size: 10px; color: var(--text-muted);">s</span>
+                                </div>
+                            </td>
+                            <td style="padding: 4px 6px;">
+                                <div style="display: flex; align-items: center; justify-content: flex-end; gap: 2px;">
+                                    <input type="number" value="@EffectiveDelayMinutes(alert)" 
+                                           @onchange="(e) => OnNextAlertDelayChanged(alert, e)"
+                                           class="table-input-number" style="width: 50px; text-align: right;" min="0" />
+                                    <span style="font-size: 10px; color: var(--text-muted);">m</span>
+                                </div>
+                            </td>
+                            <td style="text-align: center; padding: 4px 6px;">
+                                <input type="checkbox" checked="@alert.SendEmail"
+                                       @onchange="(e) => OnSendEmailChanged(alert, e)"
+                                       style="width: auto;" title="@EmailTickTitle(alert)" />
+                            </td>
+                            <td style="text-align: right;">
+                                <button class="settings-btn" style="font-size: 10px; padding: 2px 6px;" @onclick="() => EditAlert(alert)" title="Full Edit">
+                                    <i class="fa-solid fa-expand"></i>
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; font-size: 11px; color: var(--text-muted);">
+                <span>@DefinitionsFooter(FilteredDefinitions.Count, _allAlerts.Count, Definitions.IsStoreDamaged)</span>
+                <div style="display: flex; gap: 10px;">
+                    <span><i class="fa-solid fa-exclamation-triangle" style="color: var(--yellow);"></i> Always Alert</span>
+                    <span><i class="fa-solid fa-arrow-up-right-dots" style="color: var(--accent);"></i> Escalate</span>
+                    <span><i class="fa-solid fa-chart-line" style="color: var(--green);"></i> Baseline</span>
+                    <span><i class="fa-solid fa-envelope" style="color: var(--text-muted);"></i> Email on trigger</span>
+                </div>
+            </div>
+        </div>
+    }
+
+    <!-- Templates Tab -->
+    @if (_activeTab == "templates")
+    {
+        <div class="settings-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+                <div>
+                    <h3 style="margin: 0;">Notification Templates</h3>
+                    <p style="margin: 4px 0 0; font-size: 12px; color: var(--text-muted);">
+                        Customise the message sent to each channel. Use tokens like <code>{{alert_name}}</code>, <code>{{severity}}</code>, <code>{{server}}</code>, <code>{{current_value}}</code>, <code>{{threshold}}</code>, <code>{{message}}</code>, <code>{{triggered_at}}</code>, <code>{{hit_count}}</code>.
+                    </p>
+                    <p style="margin: 8px 0 0; font-size: 12px; color: var(--text-muted);">
+                        Only the email template is rendered and sent today. Every other channel posts a
+                        fixed payload, so editing its template changes nothing it delivers. Where a value
+                        was never measured the token prints a phrase instead of a number:
+                        <code>{{current_value}}</code> prints "not measured" and
+                        <code>{{hit_count}}</code> prints "not recorded".
+                    </p>
+                </div>
+            </div>
+
+            @* Channel cards *@
+            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;">
+                @foreach (var card in _templateCards)
+                {
+                    <div style="border: 1px solid var(--border); border-radius: 6px; padding: 14px; background: var(--bg-secondary);">
+                        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+                            <i class="fa-solid @card.Icon" style="color: @card.Color; font-size: 15px;"></i>
+                            <strong style="font-size: 13px;">@card.Label</strong>
+                            @if (!card.IsEnabled)
+                            {
+                                <span style="font-size: 10px; color: var(--text-muted); margin-left: auto;">not configured</span>
+                            }
+                        </div>
+                        <p style="font-size: 11px; color: var(--text-muted); margin: 0 0 10px;">@card.Description</p>
+                        @if (!card.IsRendered)
+                        {
+                            <p style="font-size: 11px; color: var(--yellow); margin: 0 0 10px;">
+                                <i class="fa-solid fa-triangle-exclamation" style="margin-right: 4px;"></i>Not sent. This channel posts a fixed payload, so edits here do not change what it delivers.
+                            </p>
+                        }
+                        <button class="settings-btn" style="font-size: 11px; padding: 3px 10px;"
+                                @onclick="() => OpenTemplateEditor(card.ChannelKey)">
+                            <i class="fa-solid fa-pen-to-square" style="margin-right: 4px;"></i>Edit Template
+                        </button>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+
+    <!-- Template Editor Modal -->
+    @if (_editingTemplate != null)
+    {
+        <div class="modal-overlay" @onclick="CloseTemplateEditor">
+            <div class="modal-dialog" style="max-width: 860px;" @onclick:stopPropagation="true">
+                <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px;">
+                    <i class="fa-solid @(_templateCards.FirstOrDefault(c => c.ChannelKey == _editingTemplateKey)?.Icon ?? "fa-bell")"
+                       style="color: @(_templateCards.FirstOrDefault(c => c.ChannelKey == _editingTemplateKey)?.Color ?? "var(--accent)"); font-size: 16px;"></i>
+                    <h3 style="margin: 0; flex: 1;">@(_templateCards.FirstOrDefault(c => c.ChannelKey == _editingTemplateKey)?.Label ?? _editingTemplateKey) Template</h3>
+                    <div style="font-size: 11px; color: var(--text-muted);">
+                        Tokens: @string.Join("  ", SQLTriage.Data.Models.ChannelTemplate.Tokens.Take(6))…
+                    </div>
+                </div>
+                <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 16px;">
+                    @(_templateCards.FirstOrDefault(c => c.ChannelKey == _editingTemplateKey)?.Description ?? "")
+                </p>
+
+                <div class="settings-field" style="flex-direction: column; gap: 4px; margin-bottom: 12px;">
+                    <label>Subject / Title</label>
+                    <input type="text" @bind="_editingTemplate.Subject" style="width: 100%;" />
+                </div>
+
+                <div class="settings-field" style="flex-direction: column; gap: 4px; margin-bottom: 12px;">
+                    <label>
+                        Body
+                        @if (_editingTemplateKey == "email")
+                        {
+                            <span style="font-size: 10px; color: var(--text-muted); margin-left: 8px;">HTML supported</span>
+                        }
+                    </label>
+                    <textarea rows="18" style="font-family: monospace; font-size: 11px; width: 100%;
+                              background: var(--bg-secondary); color: var(--text-primary);
+                              border: 1px solid var(--border); border-radius: 4px;
+                              padding: 8px; resize: vertical; line-height: 1.5;"
+                              @bind="_editingTemplate.Body"></textarea>
+                </div>
+
+                @* Token reference *@
+                <div style="margin-bottom: 16px; padding: 8px 12px; background: var(--bg-secondary);
+                             border-radius: 4px; border: 1px solid var(--border);">
+                    <div style="font-size: 10px; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px;">AVAILABLE TOKENS</div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                        @foreach (var token in SQLTriage.Data.Models.ChannelTemplate.Tokens)
+                        {
+                            <code style="font-size: 10px; background: var(--bg-tertiary); padding: 2px 6px;
+                                         border-radius: 3px; cursor: pointer; color: var(--accent);"
+                                  title="Click to copy" @onclick="() => CopyToken(token)">@token</code>
+                        }
+                        @if (_editingTemplateKey == "email")
+                        {
+                            <code style="font-size: 10px; background: var(--bg-tertiary); padding: 2px 6px;
+                                         border-radius: 3px; color: var(--green);">{{severity_color}}</code>
+                        }
+                    </div>
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <button class="settings-btn" style="font-size: 11px;" @onclick="ResetTemplateToDefault">
+                        <i class="fa-solid fa-rotate-left" style="margin-right: 4px;"></i>Reset to Default
+                    </button>
+                    <div style="display: flex; gap: 8px;">
+                        <button class="settings-btn" @onclick="CloseTemplateEditor">Cancel</button>
+                        <button class="settings-btn" style="background: var(--accent); color: var(--text-primary);"
+                                disabled="@(!MayManageAlerts)"
+                                title="@(MayManageAlerts ? null : "Saving a notification template is restricted to Admin users.")"
+                                @onclick="SaveTemplate">Save</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+
+    <!-- Edit Alert Modal -->
+    @if (_editingAlert != null)
+    {
+        <div class="modal-overlay" @onclick="CancelEdit">
+            <div class="modal-dialog" style="max-width: 780px;" @onclick:stopPropagation="true">
+                <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px;">
+                    <h3 style="margin: 0; flex: 1;">@_editingAlert.Name</h3>
+                    <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none;">
+                        <input type="checkbox" @bind="_showAllFields" style="width: auto;" />
+                        All fields
+                    </label>
+                </div>
+                <p style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">@_editingAlert.Description</p>
+
+                @* ── Thresholds & timing ── *@
+                <div style="font-size: 11px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase;
+                             letter-spacing: 0.05em; margin-bottom: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border);">
+                    Thresholds &amp; Timing
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 14px;">
+                    <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                        <label>Severity</label>
+                        <select @bind="_editingAlert.Severity">
+                            <option value="Warning">Warning</option>
+                            <option value="Critical">Critical</option>
+                        </select>
+                    </div>
+                    <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                        <label>Operator</label>
+                        <select @bind="_editingAlert.Operator">
+                            <option value="greater_than">Greater Than</option>
+                            <option value="less_than">Less Than</option>
+                        </select>
+                    </div>
+                    <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                        <label>Unit</label>
+                        @* strings-r2-07: every unit the catalogue ships must appear here. This is a
+                           @bind select, so a unit with no matching <option> does not merely display
+                           wrong - the bind writes the first option back over it, and saving the alert
+                           silently rewrote its declared unit to "percent". Four shipped units were
+                           missing (hours on 3 alerts, minutes, percent_of_average, percent_difference),
+                           so opening any of those six alerts and pressing Save destroyed the fact that
+                           says what the alert's number MEANS. *@
+                        <select @bind="_editingAlert.Unit">
+                            <option value="percent">%</option>
+                            <option value="count">#</option>
+                            <option value="seconds">sec</option>
+                            <option value="minutes">min</option>
+                            <option value="hours">hrs</option>
+                            <option value="milliseconds">ms</option>
+                            <option value="megabytes">MB</option>
+                            <option value="per_second">/s</option>
+                            <option value="per_minute">/min</option>
+                            <option value="event">event</option>
+                            <option value="percent_of_average">% of average</option>
+                            <option value="percent_difference">% difference</option>
+                        </select>
+                    </div>
+                    <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                        <label>Warning Threshold</label>
+                        <input type="number" step="any" @bind="_editWarning" />
+                        @* strings-r2-06. IsThresholdBreached is strict (value > threshold), so on a
+                           query that can only answer 0 or 1 the only threshold that ever fires is 0,
+                           and the shipped catalogue carried 1 on sixteen of them. The spinner is left
+                           editable - an operator may still want to silence one - but it no longer
+                           implies a band exists where there is none. *@
+                        @* L1 (Q-c): a yes/no-shaped query whose critical threshold is 1 or more answers a
+                           LEVEL (os_paging: 0, 1 or 2), so the yes/no hint below would be false for it. *@
+                        @if (AlertEvaluationService.AnswersALevel(_editingAlert))
+                        {
+                            <small class="alert-level-hint">
+                                This alert's query answers a level: 0 (none), 1 or 2. It fires Warning above the
+                                warning threshold and Critical above the critical threshold.
+                            </small>
+                        }
+                        else if (AlertEvaluationService.QueryValueShape(_editingAlert)
+                             == AlertEvaluationService.AlertValueShape.BooleanFlag)
+                        {
+                            <small style="color: var(--text-muted); font-size: 10px;">
+                                This alert's query answers yes or no (1 or 0), so there is no band to
+                                tune. It fires at 0 and stays silent at anything higher.
+                            </small>
+                        }
+                        else if (AlertEvaluationService.QueryValueShape(_editingAlert)
+                                 == AlertEvaluationService.AlertValueShape.Constant)
+                        {
+                            <small style="color: var(--orange); font-size: 10px;">
+                                This alert's query returns a fixed number, so no threshold can ever
+                                make it fire. Give it a real measurement or turn it off.
+                            </small>
+                        }
+                        else if (AlertEvaluationService.QueryValueShape(_editingAlert)
+                                 == AlertEvaluationService.AlertValueShape.OccurrenceCount
+                                 && string.Equals(_editingAlert.Operator, "greater_than", StringComparison.OrdinalIgnoreCase))
+                        {
+                            <small style="color: var(--text-muted); font-size: 10px;">
+                                This alert counts occurrences and the comparison is strict, so a
+                                threshold of @(_editWarning?.ToString("G29") ?? "blank") needs
+                                @((_editWarning ?? 0) + 1) before it says anything.
+                            </small>
+                        }
+                    </div>
+                    <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                        <label>Critical Threshold</label>
+                        <input type="number" step="any" @bind="_editCritical" />
+                    </div>
+                    <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                        <label>Frequency (sec)<span class="alert-tier-name">@AlertCadence.DisplayName(_editingAlert.CadenceTier)</span></label>
+                        <input type="number" min="10" @bind="_editingAlert.FrequencySeconds" />
+                    </div>
+                    <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                        <label>Cooldown / Next Alert Delay (min; blank = the global reminder)</label>
+                        <input type="number" min="1" @bind="_editNextAlertDelayMinutes"
+                               placeholder="blank = the global reminder (@(_globalDefaults.CooldownMinutes) min)" />
+                    </div>
+                    @* The "Sustain duration (sec)" control lived here, bound to
+                       _editingAlert.DurationSeconds under the caption "Must stay over threshold for
+                       this long before firing. 0 = immediate." NOTHING READ IT. A whole-tree census
+                       of DurationSeconds across every .cs and .razor found the declaration on
+                       AlertDefinition, this binding, and two test fixtures - no reader anywhere in
+                       the evaluator. So an operator who set it to 60 to damp a flapping alert got a
+                       persisted number and an alert that still fired on the very next breach, which
+                       is the same defect class this lane spent five clusters closing.
+
+                       REMOVED rather than implemented, deliberately. Two shipped alerts carry
+                       durationSeconds 30 - instance_unreachable and machine_unreachable, both
+                       Critical - so honouring the value would have delayed the two alerts that say a
+                       server is down by thirty seconds on every install, as a side effect of making
+                       a control real. The damping need this control claimed to serve is already met
+                       by Cooldown / Next Alert Delay above, which IS read. The property stays on the
+                       model so an installed config round-trips its value; see the note on it. *@
+                </div>
+
+                @* ── Notification & routing ── *@
+                <div style="font-size: 11px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase;
+                             letter-spacing: 0.05em; margin-bottom: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border);">
+                    Notification &amp; Routing
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px;">
+                    <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                        <label>Primary Channel</label>
+                        <select @bind="_editingAlert.PrimaryChannel">
+                            <option value="">Global default</option>
+                            @foreach (var ch in _enabledChannels)
+                            {
+                                <option value="@ch.Key">@ch.Value</option>
+                            }
+                        </select>
+                        @if (!_enabledChannels.Any())
+                        {
+                            <small style="color: var(--text-muted); font-size: 10px;">No channels enabled — configure in Alerting Config</small>
+                        }
+                    </div>
+                    <div class="settings-field" style="flex-direction: column; gap: 4px; justify-content: flex-end;">
+                        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                            <input type="checkbox" @bind="_editingAlert.SendEmail" style="width: auto;" />
+                            <span>Send email on trigger@(_globalDefaults.EmailNotifyingAlerts == true ? " (not needed: email every alert that notifies is on)" : "")</span>
+                        </label>
+                        @if (_editingAlert.IsCause)
+                        {
+                            <label class="cause-optin-label">
+                                <input type="checkbox" @bind="_editingAlert.NotifyEvenIfCause" />
+                                <span>Notify even though it is a cause alert</span>
+                            </label>
+                        }
+                        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                            <input type="checkbox" @bind="_editingAlert.AlwaysAlert" style="width: auto;" />
+                            <span>Always alert (fires outside operational hours)</span>
+                        </label>
+                        @if (BuildModules.Portal)
+                        {
+                            @* ARW-D5=C (2026-09-25): an OPT-OUT. The portal daily summary lists every active alert unless
+                               this is ticked. Community has no daily summary, so it offers no control. *@
+                            <label class="alert-summary-optout">
+                                <input type="checkbox" @bind="_editingAlert.ExcludeFromDailySummary" />
+                                <span>Leave out of the portal daily summary</span>
+                            </label>
+                        }
+                        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                            <input type="checkbox" @bind="_editingAlert.Escalate" style="width: auto;" />
+                            <span>Escalate if unacknowledged</span>
+                        </label>
+                    </div>
+                </div>
+
+                @if (_editingAlert.Escalate)
+                {
+                    <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 14px; padding: 12px; background: var(--bg-secondary); border-radius: 6px; border: 1px solid var(--border);">
+                        <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                            <label>Escalation trigger</label>
+                            <select @bind="_editEscalationMode">
+                                <option value="time">After X minutes unacknowledged</option>
+                                <option value="events">After N events in Y minutes</option>
+                            </select>
+                        </div>
+                        @if (_editEscalationMode == "time")
+                        {
+                            <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                                <label>Escalate after (min)</label>
+                                <input type="number" min="1" @bind="_editingAlert.EscalationAfterMinutes" />
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                                <label>Event count</label>
+                                <input type="number" min="1" @bind="_editingAlert.EscalationThresholdEvents" />
+                            </div>
+                            <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                                <label>Within (min)</label>
+                                <input type="number" min="1" @bind="_editingAlert.EscalationWindowMinutes" />
+                            </div>
+                        }
+                        <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                            <label>Escalation channel</label>
+                            <select @bind="_editingAlert.EscalationChannel">
+                                <option value="">Same as primary</option>
+                                @foreach (var ch in _enabledChannels)
+                                {
+                                    <option value="@ch.Key">@ch.Value</option>
+                                }
+                            </select>
+                        </div>
+                    </div>
+                }
+
+                @if (_showAllFields)
+                {
+
+                    @* ── Baseline deviation ── *@
+                    <div style="font-size: 11px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase;
+                                 letter-spacing: 0.05em; margin-bottom: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border);">
+                        Baseline Deviation
+                        <span style="font-size: 10px; font-weight: normal; text-transform: none; margin-left: 6px; color: var(--text-muted);">
+                            Fire when current value is N% above its 7-day average
+                        </span>
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 14px;">
+                        <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                            <label>Deviation threshold (%)</label>
+                            <input type="number" min="0" step="5" @bind="_editingAlert.BaselineDeviationPercent"
+                                   placeholder="0 = disabled" />
+                            <small style="color: var(--text-muted); font-size: 10px;">0 = disabled</small>
+                        </div>
+                        <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                            <label>Baseline query ID</label>
+                            <input type="text" @bind="_editingAlert.BaselineQueryId"
+                                   placeholder="e.g. live.cpu" />
+                            <small style="color: var(--text-muted); font-size: 10px;">Must match a cached time-series queryId</small>
+                        </div>
+                        <div class="settings-field" style="flex-direction: column; gap: 4px;">
+                            <label>Series filter (optional)</label>
+                            <input type="text" @bind="_editingAlert.BaselineSeries"
+                                   placeholder="e.g. CPU % (blank = all)" />
+                        </div>
+                    </div>
+                }
+
+                @* ── T-SQL Query ── *@
+                <div style="font-size: 11px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase;
+                             letter-spacing: 0.05em; margin-bottom: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border);">
+                    Query
+                </div>
+                <div class="settings-field" style="flex-direction: column; gap: 4px; margin-bottom: 14px;">
+                    @* strings-r2-04b and C4-CLASS (sweep 2, lock + label, ruled 2026-09-22 04:15), the
+                       dead-query class. An alert routed to a built-in handler runs the handler's OWN
+                       SQL, so this box is text nobody executes. It is locked (read only, Test Query
+                       disabled) and labelled, instead of offering a control that controls nothing.
+                       The test is the runtime's own AlertEvaluationService.IsRoutedToBuiltInHandler,
+                       called and never restated: this page used to re-derive it, trimming blanks
+                       and ignoring case where the runtime does neither. How many shipped alerts
+                       are routed is owned by
+                       AlertNeverFiresTests.The_shape_reader_answers_for_the_handler_on_every_routed_alert,
+                       not by this comment. The same lock and wording hold on /check-validator.
+                       Held by AlertsPagerAndRoutedQueryRenderTests. *@
+                    @if (EditingAlertRouted)
+                    {
+                        <div class="routed-query-notice" role="note">
+                            <i class="fa-solid fa-lock"></i>
+                            @RoutedQueryNotice(_editingAlert.QueryMode)
+                        </div>
+                    }
+                    <textarea rows="4" style="font-family: monospace; font-size: 11px; width: 100%;
+                              background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border);
+                              border-radius: 4px; padding: 8px; resize: vertical;"
+                              class="@(EditingAlertRouted ? "routed-query-locked" : null)"
+                              readonly="@EditingAlertRouted"
+                              @bind="_editingAlert.Query"></textarea>
+                    @* bundle-alert-windows (2026-10-26, review F11). The notice above says the catalogue text
+                       does not run; for an error_log_scan alert this box SHOWS what does, from the one helper the
+                       handler itself calls (AlertEvaluationService.ExecutedTextFor), so the two cannot differ.
+                       Read only. The same box is on /check-validator. Held by AlertsPagerAndRoutedQueryRenderTests. *@
+                    @if (EditingAlertExecutedText is { } executedText)
+                    {
+                        <div class="routed-query-executed-label">@ExecutedTextLabel</div>
+                        <textarea rows="4" class="routed-query-executed-text" readonly value="@executedText"></textarea>
+                    }
+                    <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">
+                        @* Test Query executes the alert's operator-supplied SQL against the connected
+                           server, so it is gated the same way /vulnerabilityassessment and
+                           /xevents gate the calls that reach a server. For a routed alert that SQL is
+                           not what the alert runs, so testing it would report on the wrong query. *@
+                        <button class="settings-btn" style="font-size: 11px; padding: 3px 10px;"
+                                title="@(EditingAlertRouted ? RoutedQueryNotTestedNote(_editingAlert.QueryMode) : MayRunSessionDdl ? null : "Running this query against the connected server needs the Operator role.")"
+                                @onclick="TestQuery" disabled="@(_testingQuery || !MayRunSessionDdl || EditingAlertRouted || string.IsNullOrWhiteSpace(_editingAlert?.Query))">
+                            <i class="fa-solid fa-play" style="margin-right: 4px;"></i>
+                            @(_testingQuery ? "Running..." : "Test Query")
+                        </button>
+                        @if (CurrentTarget is { } queryTarget)
+                        {
+                            <span style="font-size: 11px; color: var(--text-muted);">
+                                on @queryTarget.Server
+                            </span>
+                        }
+                        else
+                        {
+                            <span style="font-size: 11px; color: var(--orange);">
+                                <i class="fa-solid fa-triangle-exclamation" style="margin-right: 2px;"></i> No server selected
+                            </span>
+                        }
+                    </div>
+                </div>
+
+                @if (_testQueryResult != null || _testQueryError != null)
+                {
+                    <div style="margin-bottom: 10px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden;">
+                        @if (_testQueryError != null)
+                        {
+                            <div style="padding: 8px 12px; font-size: 11px; color: var(--red); background: var(--bg-secondary); font-family: monospace; white-space: pre-wrap; max-height: 120px; overflow-y: auto;">@_testQueryError</div>
+                        }
+                        else if (_testQueryResult != null)
+                        {
+                            <div style="padding: 4px 8px; font-size: 11px; color: var(--text-muted); background: var(--bg-secondary); border-bottom: 1px solid var(--border);">
+                                @_testQueryResult.Rows.Count row(s) returned in @_testQueryElapsed
+                            </div>
+                            <div style="max-height: 200px; overflow: auto;">
+                                <table class="results-table" style="width: 100%; font-size: 11px;">
+                                    <thead>
+                                        <tr>
+                                            @foreach (DataColumn col in _testQueryResult.Columns)
+                                            {
+                                                <th style="padding: 4px 8px; white-space: nowrap; position: sticky; top: 0; background: var(--bg-tertiary);">@col.ColumnName</th>
+                                            }
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (DataRow row in _testQueryResult.Rows)
+                                        {
+                                            <tr>
+                                                @foreach (DataColumn col in _testQueryResult.Columns)
+                                                {
+                                                    <td style="padding: 4px 8px; white-space: nowrap;">@(row[col]?.ToString() ?? "")</td>
+                                                }
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </div>
+                }
+
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;">
+                    <button class="settings-btn" @onclick="CancelEdit">Cancel</button>
+                    <button class="settings-btn" style="background: var(--accent); color: var(--text-primary);"
+                            disabled="@(!MayManageAlerts)"
+                            title="@(MayManageAlerts ? null : "Saving an alert definition is restricted to Admin users.")"
+                            @onclick="SaveEdit">Save</button>
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+<!-- Styles extracted to wwwroot/css/Alerts.css 2026-05-11 (CLAUDE.md convention). -->
+
+@code {
+    // ── The two permissions this page's actions need ────────────────────────────────────────────
+    //
+    // NOT gated: reading the alert list, the history and the active alerts is a view, and it stays
+    // open to every role. Both predicates below are the single definition each handler opens with,
+    // and the markup disables the control the same way, so a user is told what they cannot do
+    // instead of being refused after the click.
+    //
+    // manage_alerts (Admin) is the permission /alerting-config gates its whole page on and the one
+    // the alert-configuration API endpoints carry (ApiEndpoints.cs, four RequirePermission calls).
+    // It covers everything that writes an alert DEFINITION or drives the evaluation ENGINE: the
+    // engine start/stop, a forced evaluation cycle, enabling and disabling an alert, its severity,
+    // an edited definition, a notification template and the global defaults (whose Retention field
+    // decides when alert history is DELETED).
+    private bool MayManageAlerts => UserState.IsAuthorized("manage_alerts");
+
+    // run_scripts (Admin or Operator) is what Pages/XEvents.razor gates the identical
+    // XEventService.CreateSessionAsync / StartSessionAsync calls with, and what
+    // /vulnerabilityassessment was gated on after a LAN caller was shown reaching a connected
+    // server. It covers the three Deploy buttons and Test Query, which executes the alert's
+    // operator-supplied SQL against ConnectionManager.CurrentServer.
+    private bool MayRunSessionDdl => UserState.IsAuthorized("run_scripts");
+
+    private const string ManageAlertsRefusal =
+        "Insufficient permissions. Admin role required to change alert configuration.";
+
+    // The alerts-r2-11 write-failure message, shared by the inline Definitions-tab handlers
+    // (alerts-r2-10) so a failed persist is reported once, not fabricated as a green success.
+    private const string AlertDefinitionWriteFailed =
+        "Nothing was saved. The alert definitions file could not be written "
+        + "(disk full, file locked, or permissions denied). The alert is unchanged. Check the log, then try again.";
+
+    // -- UI-01 (K7, A3 gate; lane antigravity-waves-1-7-land) --
+    // INVARIANT: a definitions file that exists and did not load is never shown as "no alerts". While
+    // Definitions.IsStoreDamaged is true the page carries a standing notice above the tabs (so on every tab), the
+    // engine badge does not read "Engine Running" alone, and the definitions footer does not count "0 of 0".
+    // The texts are built here once; Pages/AlertsNoc.razor shows the same notice through DefinitionsDamagedNotice.
+    // Guard: AlertDefinitionsDamagedNoticeCensusTests (every page that injects AlertDefinitionService and lists
+    // alerts or definitions reads IsStoreDamaged) and A3FixAlertsTests (the rendered pages).
+    internal const string DefinitionsDamagedLead =
+        "The alert definitions file (alert-definitions.json) could not be read. No alert is in force and none can fire.";
+
+    /// <summary>The lead sentence, then the store's own recovery sentence (the one register, never a local copy).</summary>
+    internal static string DefinitionsDamagedNotice(AlertDefinitionService definitions) =>
+        DefinitionsDamagedLead + " " + definitions.DescribeStoreRecovery();
+
+    internal static string EngineBadgeText(bool running, bool definitionsDamaged) =>
+        !running ? "Engine Stopped"
+        : definitionsDamaged ? "Engine Running, no alert definitions in force"
+        : "Engine Running";
+
+    internal static string DefinitionsFooter(int shown, int total, bool definitionsDamaged) =>
+        definitionsDamaged
+            ? "The alert definitions could not be read, so none is listed."
+            : $"Showing {shown} of {total} alerts";
+
+    // -- UI-02 (K7a, A3 gate) --
+    // INVARIANT: after a save that did not land, every control of the alert's row shows the value on disk at once,
+    // in the browser and not only in the model. The SHARED THING is the row key: both alert tables key their rows
+    // with RowKey, and a handler whose save did not land calls RedrawRow, which gives the row a new key. The next
+    // render then removes the row and sends it again, so each control is rebuilt from the model the handler put
+    // back. A handler that only puts the model back changes nothing the renderer can see, and the control keeps
+    // what the user typed. SaveDidNotLand is the one test of the outcome: RefusedStoreUnreadable is handled as
+    // WriteFailed. AlertDefinitionService returns that refusal since round A3-5 (row A3-5-X1): another process
+    // changed the definitions file after this one read it, and the file no longer loads, so the save writes nothing
+    // over it (AlertDefinitionService.ReloadAlertsIfTheFileChanged). The handlers that save ONE ALERT test it through
+    // AlertSaveDidNotLand, below, which adds the alert that is gone from the store.
+    // Guard: A3FixAlertsTests (one render fact per control, and the call sites).
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<AlertDefinition, object> _rowKeys = new();
+
+    private object RowKey(AlertDefinition alert) => _rowKeys.GetValue(alert, static _ => new object());
+
+    private void RedrawRow(AlertDefinition alert) => _rowKeys.AddOrUpdate(alert, new object());
+
+    // -- Round A3-4, row A3-4-R3: a row is something to SHOW, never the thing that is saved --
+    // INVARIANT: no handler of this page changes an AlertDefinition object. The six row handlers and ToggleAlert
+    // hand the service ONE field by the alert's id (AlertDefinitionService.UpdateAlertField), which sets it on what the
+    // service holds NOW and puts a new object in place. After ANY outcome the handler takes the row from the service
+    // again with RowNow: the page's list then holds the service's current definition of that alert, another
+    // session's Full Edit included. The row keeps its key, so a save that landed redraws nothing it need not; a
+    // handler whose save did not land then calls RedrawRow. An alert that is gone from the store keeps its row.
+    // Guard: A3FixAlertsTests (A3_4_R2_a_row_save_that_lands_keeps_a_full_edit_another_holder_saved,
+    // A3_4_R3_a_row_save_that_did_not_land_shows_the_full_edit_another_holder_saved,
+    // A3_4_R3_no_row_control_changes_the_object_the_service_held) and A3FixAlertEditTests.
+    private AlertDefinition RowNow(AlertDefinition row)
+    {
+        var held = Definitions.GetAlert(row.Id);
+        if (held == null || ReferenceEquals(held, row)) return row;
+        var at = _allAlerts.FindIndex(a => ReferenceEquals(a, row));
+        if (at >= 0) _allAlerts[at] = held;
+        _rowKeys.AddOrUpdate(held, RowKey(row));
+        return held;
+    }
+
+    private static bool SaveDidNotLand(StoreWriteOutcome outcome) =>
+        outcome is StoreWriteOutcome.WriteFailed or StoreWriteOutcome.RefusedStoreUnreadable;
+
+    // -- R2-MUT-4 (round A3-4): an alert that is gone from the store was not saved --
+    // INVARIANT: a save of ONE ALERT that reached no alert is never shown as saved. The two writers that save one
+    // alert, AlertDefinitionService.UpdateAlert (Full Edit) and UpdateAlertField (the six row handlers, the Check
+    // Validator, and ToggleAlert through SetAlertEnabled), are the two NothingToWrite sites, and there it means
+    // "this alert id is not in the store". It never means "no change". HOW IT IS REACHED (round A3-5, row
+    // A3-5-X1): another process (the Windows service, or a second window) saved the definitions file without the
+    // alert; this process's next save reads the changed file first (AlertDefinitionService
+    // .ReloadAlertsIfTheFileChanged) and no longer finds the id. A failed load that left the store empty reaches
+    // it too. So the eight handlers that save one alert (the six row handlers, ToggleAlert and SaveEdit) test their
+    // outcome through AlertSaveDidNotLand, and word the failure through AlertSaveFailureText.
+    // THE WORDING (ruling A3R4-MUT-2): for NothingToWrite the toast is ONLY "Nothing was saved. " + AlertGoneNote,
+    // whatever could-not-save text the caller passed. No write was tried, so the caller's sentence about the disk,
+    // a locked file or permissions would be false there. This is the ONE place that says it.
+    // The global settings writer has no NothingToWrite site, so the two Global Settings handlers keep SaveDidNotLand.
+    // Internal since the round's continuation (row A3-4-R3): Pages/CheckValidator.razor EditAlertRow saves one alert
+    // too, and uses this ONE predicate and this ONE wording.
+    // Guard: A3FixAlertsTests.A3_4_MUT4_a_row_control_says_the_alert_is_gone_and_is_not_shown_as_saved,
+    // A3_4_MUT4_the_full_edit_says_the_alert_is_gone_and_stays_open, and the call sites (a tripwire on the text):
+    // A3_4_source_text_every_handler_that_saves_one_alert_tests_its_outcome_through_AlertSaveDidNotLand.
+    internal const string AlertGoneNote = "The alert is no longer in the definitions file. Reload the page.";
+
+    internal static bool AlertSaveDidNotLand(StoreWriteOutcome outcome) =>
+        SaveDidNotLand(outcome) || outcome == StoreWriteOutcome.NothingToWrite;
+
+    internal static string AlertSaveFailureText(string couldNotSave, StoreWriteOutcome outcome) =>
+        outcome == StoreWriteOutcome.NothingToWrite ? "Nothing was saved. " + AlertGoneNote : couldNotSave;
+
+    // -- The Global Settings grid edits a COPY (K7a twin A3-2-R6; re-gate A3R-UI-01; round A3-4, rows A3R2-UI-1,
+    //    A3R2-UI-2 and A3-4-R1) --
+    // INVARIANT 1: a save of the global settings that did not land changes NOTHING in the running service, and
+    // afterwards the grid shows what the service holds now, with the failure text.
+    // INVARIANT 2: a save that lands changes only the field its control edits. A value another session saved in any
+    // other field survives.
+    // INVARIANT 3: the page never holds the service's object. AlertDefinitionService.GetGlobalDefaults returns the
+    // live object the engine reads, so _globalDefaults is a COPY of it (FreshGlobalDefaults), taken at LoadData and
+    // after every save. The copy is the EDIT BUFFER only: @bind writes the entered value into it, and it is never
+    // sent. A handler hands the service the ONE field its control edits (AlertDefinitionService.UpdateGlobalDefaultsField,
+    // row A3-4-R3), and the service sets it on what it holds NOW, under its lock: SaveGlobalDefaults for the
+    // reminder, auto-acknowledge, retention and enabled inputs (each names its field), SaveNotificationDefault for
+    // the two checkboxes. After the save, landed or not, the page takes a fresh copy of what the service holds.
+    // When it did not land (SaveDidNotLand, the one test of the outcome), the handler calls
+    // RereadGlobalDefaults: that fresh copy, and a new grid key, so the next render removes
+    // the grid and sends ALL SIX inputs again (the UI-02 approach). Without the new key the model goes back and the
+    // browser is sent nothing, so a box keeps the user's click beside a word that reads the stored value.
+    // THE PAGE REMEMBERS NO VALUES. Before round A3-4 it held the service's object and, after a save that did not
+    // land, wrote the values it remembered back into it. With two sessions that put older values into the running
+    // service, and the next good save from anywhere wrote them to disk under a "saved" message.
+    // The copy is AlertNotificationDefaults.Clone: a round-trip through the settings' own JSON contract, so a property
+    // added to AlertGlobalDefaults later is copied too (the reason EditAlert gives for the alert it clones).
+    // Guard: A3FixAlertsTests (K7a_a_global_setting_shows_the_value_on_disk_after_a_save_that_did_not_land,
+    // A3R_UI01_a_notification_default_checkbox_shows_the_value_on_disk_after_a_save_that_did_not_land,
+    // A3_4_a_global_save_that_did_not_land_changes_nothing_in_the_service_and_the_grid_shows_what_it_holds,
+    // A3_4_a_global_save_that_lands_changes_only_its_own_field,
+    // A3_4_the_page_never_holds_the_services_global_defaults_object,
+    // A3_4_R3_no_global_settings_input_changes_the_object_the_service_held) and A3FixAlertEditTests.
+    private object _globalDefaultsKey = new();
+
+    private const string CooldownField = nameof(AlertGlobalDefaults.CooldownMinutes);
+    private const string AutoAcknowledgeField = nameof(AlertGlobalDefaults.AutoAcknowledgeHours);
+    private const string RetentionField = nameof(AlertGlobalDefaults.RetentionDays);
+    private const string EnabledField = nameof(AlertGlobalDefaults.Enabled);
+
+    private AlertGlobalDefaults FreshGlobalDefaults() => AlertNotificationDefaults.Clone(Definitions.GetGlobalDefaults());
+
+    private void RereadGlobalDefaults()
+    {
+        _globalDefaults = FreshGlobalDefaults();   // re-read: what the service holds now, never values the page remembered
+        _globalDefaultsKey = new object();
+    }
+
+    private const string RunScriptsRefusal =
+        "Insufficient permissions. Operator role required to reach the connected server.";
+
+    // The ONE server this page reaches: the selected instance when it is one of the current record's
+    // servers, else that record's first, else none. The record's ServerNames can hold a LIST and is
+    // never handed to GetConnectionString (ServerListConnectionCensusTests). Read per render for the
+    // labels and the disabled state; a handler that prompts resolves once and keeps what it got.
+    private ServerTarget? CurrentTarget => SelectedServerResolver.Resolve(ConnectionManager, InstanceSelector);
+
+    private const string NoServerSelectedNote = "No server is selected. Pick one at the top of the page. If the list is empty, an Admin adds servers on the Servers page.";
+
+    private string _activeTab = "active";
+    private string? _selectedCategory;
+    private string _historyFilter = "all";
+    private int _activeAlertCount;
+
+    private int _alertPage = 1;
+    private int _alertPageSize = 20;
+
+    // G-C10 (sweep 2). INVARIANT: the page shown is always within 1..AlertTotalPages, after ANY
+    // change to _activeAlerts. The list is reassigned from the engine in several places (LoadData,
+    // OnEngineChanged, AcknowledgeOne, AcknowledgeAll) and can SHRINK while an operator sits on a
+    // later page, which used to leave an empty table under "Active Alerts (N)". So the clamp lives
+    // where the page is READ, not at each writer: a writer added later is covered without anyone
+    // remembering to clamp. PagedAlerts also writes the clamped value back, so a list that shrinks
+    // and then grows again does not jump the operator back to a stale page. The exception: an empty list
+    // renders no table, so PagedAlerts is not read, and a refill reopens on the old page (clamped, so it
+    // exists). Found by the WP2a gate, 2026-09-22.
+    // Held by AlertsPagerAndRoutedQueryRenderTests.
+    private int AlertTotalPages => Math.Max(1, (int)Math.Ceiling((double)_activeAlerts.Count / _alertPageSize));
+
+    private int CurrentAlertPage => Math.Clamp(_alertPage, 1, AlertTotalPages);
+
+    private IEnumerable<AlertState> PagedAlerts
+    {
+        get
+        {
+            _alertPage = CurrentAlertPage;
+            return _activeAlerts.Skip((_alertPage - 1) * _alertPageSize).Take(_alertPageSize);
+        }
+    }
+
+    private AlertGlobalDefaults _globalDefaults = new();
+    private List<AlertCategory> _categories = new();
+    private List<AlertDefinition> _allAlerts = new();
+    private List<AlertState> _activeAlerts = new();
+    private List<AlertHistoryRecord> _historyRecords = new();
+    private string? _historyNote;
+    /// <summary>K14: "Showing the newest N rows..." when the history read reached its cap (CappedRows.NoteOf).</summary>
+    private string? _historyCapNote;
+
+    // Enabled channels (populated in OnInitialized, used for dropdowns)
+    private List<KeyValuePair<string, string>> _enabledChannels = new();
+
+    // Template tab state
+    private ChannelTemplate? _editingTemplate;
+    private string _editingTemplateKey = "";
+
+    // IsRendered: does this channel actually SEND the template below it, or is its payload
+    // hard-coded? Only email renders one. Measured on the wire by ChannelPayloadReachCensusTests
+    // and held against the service's own call sites by AlertsUiSurfaceTests, so this flag cannot
+    // quietly go stale if a channel is wired up later.
+    private record TemplateCard(string ChannelKey, string Label, string Icon, string Color, string Description, bool IsEnabled, bool IsRendered);
+    private List<TemplateCard> _templateCards = new();
+
+    // Edit modal state
+    private AlertDefinition? _editingAlert;
+    private double? _editWarning;
+    private double? _editCritical;
+    private int? _editNextAlertDelayMinutes;
+    private string _editEscalationMode = "time"; // "time" or "events"
+    private bool _showAllFields = false;
+
+    // C4-CLASS (sweep 2). True when the alert being edited is dispatched to a built-in handler, so
+    // its query field is never executed. The runtime's own predicate, CALLED, never restated.
+    private bool EditingAlertRouted =>
+        _editingAlert != null && AlertEvaluationService.IsRoutedToBuiltInHandler(_editingAlert);
+
+    // bundle-alert-windows (2026-10-26). What a routed error_log_scan alert actually runs, from the handler's own
+    // helper; null for every other alert (no second box).
+    private string? EditingAlertExecutedText =>
+        _editingAlert == null ? null : AlertEvaluationService.ExecutedTextFor(_editingAlert);
+
+    /// <summary>The label over the executed-text box, on this page and on Pages/CheckValidator.razor (which calls
+    /// this). Held by AlertsPagerAndRoutedQueryRenderTests.</summary>
+    internal const string ExecutedTextLabel =
+        "What the built-in handler runs (read only). Its window reaches back one check period plus one minute; error-log checks run at least 5 minutes apart:";
+
+    /// <summary>
+    /// The one wording both alert editors show over a query a built-in handler never runs: this
+    /// page's edit modal and the query modal on Pages/CheckValidator.razor, which calls this so the
+    /// two cannot drift apart. Held by AlertsPagerAndRoutedQueryRenderTests.
+    /// </summary>
+    internal static string RoutedQueryNotice(string? queryMode) =>
+        $"A built-in handler runs this alert (queryMode \"{queryMode}\") with its own SQL. "
+        + "The query below is not used, so it is read only and cannot be tested here.";
+
+    /// <summary>The same fact for places with no query box below them (the Test Query button's hover text,
+    /// the Check Validator's "Built-in handler" result). Held by AlertsPagerAndRoutedQueryRenderTests.</summary>
+    internal static string RoutedQueryNotTestedNote(string? queryMode) =>
+        $"A built-in handler runs this alert (queryMode \"{queryMode}\") with its own SQL, so this query is not used or tested.";
+
+    // Test query state
+    private bool _testingQuery;
+    private DataTable? _testQueryResult;
+    private string? _testQueryError;
+    private string? _testQueryElapsed;
+
+    // XE state
+    private bool _useXEForAlerts;
+
+    // Dry-run state (mirrors Engine.DryRun)
+    private bool _dryRun;
+
+    private List<AlertDefinition> FilteredAlerts =>
+        _selectedCategory == null
+            ? _allAlerts
+            : _allAlerts.Where(a => a.Category == _selectedCategory).ToList();
+
+    // Alert Definitions tab state
+    private string _definitionsSearch = "";
+    private string _definitionsCategoryFilter = "";
+    private string _definitionsSortColumn = nameof(AlertDefinition.Name);
+    private bool _definitionsSortAscending = true;
+
+    private List<AlertDefinition> FilteredDefinitions
+    {
+        get
+        {
+            var results = _allAlerts.AsEnumerable();
+            
+            if (!string.IsNullOrWhiteSpace(_definitionsSearch))
+            {
+                var search = _definitionsSearch.Trim().ToLowerInvariant();
+                results = results.Where(a => 
+                    a.Name.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                    a.Description.Contains(search, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (!string.IsNullOrWhiteSpace(_definitionsCategoryFilter))
+            {
+                results = results.Where(a => a.Category == _definitionsCategoryFilter);
+            }
+
+            results = _definitionsSortColumn switch
+            {
+                nameof(AlertDefinition.Enabled) => _definitionsSortAscending 
+                    ? results.OrderBy(a => a.Enabled) 
+                    : results.OrderByDescending(a => a.Enabled),
+                nameof(AlertDefinition.Name) => _definitionsSortAscending 
+                    ? results.OrderBy(a => a.Name) 
+                    : results.OrderByDescending(a => a.Name),
+                nameof(AlertDefinition.Category) => _definitionsSortAscending 
+                    ? results.OrderBy(a => a.Category).ThenBy(a => a.Name) 
+                    : results.OrderByDescending(a => a.Category).ThenBy(a => a.Name),
+                nameof(AlertDefinition.Severity) => _definitionsSortAscending 
+                    ? results.OrderBy(a => a.Severity) 
+                    : results.OrderByDescending(a => a.Severity),
+                _ => results.OrderBy(a => a.Name)
+            };
+
+            return results.ToList();
+        }
+    }
+
+    private void ReloadDefinitions()
+    {
+        _allAlerts = Definitions.GetAllAlerts();
+        _definitionsSearch = "";
+        _definitionsCategoryFilter = "";
+        StateHasChanged();
+    }
+
+    private void SortDefinitions(string column)
+    {
+        if (_definitionsSortColumn == column)
+        {
+            _definitionsSortAscending = !_definitionsSortAscending;
+        }
+        else
+        {
+            _definitionsSortColumn = column;
+            _definitionsSortAscending = true;
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        _dryRun = Engine.DryRun;
+        LoadData();
+        LoadEnabledChannels();
+        LoadTemplateCards();
+        Engine.OnAlertsChanged += OnEngineChanged;
+    }
+
+    private void LoadEnabledChannels()
+    {
+        var cfg = ChannelService.Config;
+        _enabledChannels = new List<KeyValuePair<string, string>>();
+        if (cfg.Smtp.Enabled)          _enabledChannels.Add(new("smtp",        "Email (SMTP)"));
+        if (cfg.TeamsWebhook.Enabled)  _enabledChannels.Add(new("teams",       "Microsoft Teams"));
+        if (cfg.Slack.Enabled)         _enabledChannels.Add(new("slack",       "Slack"));
+        if (cfg.Webhook.Enabled)       _enabledChannels.Add(new("webhook",     "Webhook"));
+        if (cfg.PagerDuty.Enabled)     _enabledChannels.Add(new("pagerduty",   "PagerDuty"));
+        if (cfg.ServiceNow.Enabled)    _enabledChannels.Add(new("servicenow",  "ServiceNow"));
+        if (cfg.WhatsApp.Enabled)      _enabledChannels.Add(new("whatsapp",    "WhatsApp"));
+    }
+
+    private void LoadTemplateCards()
+    {
+        var cfg = ChannelService.Config;
+        var t   = Templates.Config;
+        _templateCards = new List<TemplateCard>
+        {
+            new("email",      "Email (SMTP)",      "fa-envelope",     "var(--accent)",  t.Email.Description,      cfg.Smtp.Enabled,         true),
+            new("teams",      "Microsoft Teams",   "fa-brands fa-microsoft", "#7b83eb",  t.Teams.Description,      cfg.TeamsWebhook.Enabled, false),
+            new("slack",      "Slack",             "fa-brands fa-slack",     "#4a154b",  t.Slack.Description,      cfg.Slack.Enabled,        false),
+            new("webhook",    "Webhook",           "fa-arrow-up-right-from-square", "var(--green)", t.Webhook.Description, cfg.Webhook.Enabled, false),
+            new("pagerduty",  "PagerDuty",         "fa-bell",         "var(--red)",     t.PagerDuty.Description,  cfg.PagerDuty.Enabled,    false),
+            new("servicenow", "ServiceNow",        "fa-ticket",       "var(--orange)",  t.ServiceNow.Description, cfg.ServiceNow.Enabled,   false),
+        };
+    }
+
+    private void OpenTemplateEditor(string channelKey)
+    {
+        var t = Templates.Config;
+        _editingTemplate = channelKey switch
+        {
+            "email"      => Clone(t.Email),
+            "teams"      => Clone(t.Teams),
+            "slack"      => Clone(t.Slack),
+            "webhook"    => Clone(t.Webhook),
+            "pagerduty"  => Clone(t.PagerDuty),
+            "servicenow" => Clone(t.ServiceNow),
+            _ => new ChannelTemplate()
+        };
+        _editingTemplateKey = channelKey;
+    }
+
+    private static ChannelTemplate Clone(ChannelTemplate src)
+        => new() { Subject = src.Subject, Body = src.Body, Description = src.Description };
+
+    private void CloseTemplateEditor()
+    {
+        _editingTemplate = null;
+        _editingTemplateKey = "";
+    }
+
+    private void SaveTemplate()
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        if (_editingTemplate == null) return;
+        // W6-08 (K12): the copy is made and changed INSIDE the service lock (AlertTemplateService.Change), from the
+        // config in force at that moment, so a save of one channel cannot put back a stale copy of another.
+        var key = _editingTemplateKey;
+        var edited = _editingTemplate;
+        if (!Templates.Change(updated =>
+            {
+                switch (key)
+                {
+                    case "email":      updated.Email      = edited; break;
+                    case "teams":      updated.Teams      = edited; break;
+                    case "slack":      updated.Slack      = edited; break;
+                    case "webhook":    updated.Webhook    = edited; break;
+                    case "pagerduty":  updated.PagerDuty  = edited; break;
+                    case "servicenow": updated.ServiceNow = edited; break;
+                }
+            }))
+        {
+            Toast.ShowError("Alert Templates", "Could not save alert template. Check file permissions or try again.");
+            return;
+        }
+        Toast.ShowSuccess($"{_templateCards.FirstOrDefault(c => c.ChannelKey == _editingTemplateKey)?.Label ?? _editingTemplateKey} template saved.");
+        CloseTemplateEditor();
+    }
+
+    private void ResetTemplateToDefault()
+    {
+        _editingTemplate = _editingTemplateKey switch
+        {
+            "email"      => ChannelTemplate.DefaultEmail(),
+            "teams"      => ChannelTemplate.DefaultTeams(),
+            "slack"      => ChannelTemplate.DefaultSlack(),
+            "webhook"    => ChannelTemplate.DefaultWebhook(),
+            "pagerduty"  => ChannelTemplate.DefaultPagerDuty(),
+            "servicenow" => ChannelTemplate.DefaultServiceNow(),
+            _ => new ChannelTemplate()
+        };
+    }
+
+    private async Task CopyToken(string token)
+    {
+        try { await JS.InvokeVoidAsync("navigator.clipboard.writeText", token); }
+        catch { /* clipboard not available in all environments */ }
+    }
+
+    private void LoadData()
+    {
+        _globalDefaults = FreshGlobalDefaults();   // LoadData: a copy to edit, never the service's own object (invariant at _globalDefaultsKey)
+        _categories = Definitions.GetCategories();
+        _allAlerts = Definitions.GetAllAlerts();
+        _activeAlerts = Engine.ActiveAlerts.ToList();
+        _activeAlertCount = Engine.ActiveCount;
+        LoadHistory();
+    }
+
+    private void LoadHistory()
+    {
+        // K7b: each history read's could-not-read note is taken beside the read itself (HistoryReadCallerCensusTests).
+        HistoryRead<List<AlertHistoryRecord>> read;
+        if (_historyFilter is "active" or "acknowledged")
+        {
+            read = History.GetActiveAlerts();
+            _historyNote = read.NoteText;
+        }
+        else
+        {
+            read = History.GetRecentHistory(200);
+            _historyNote = read.NoteText;
+        }
+        // K14: the read is capped (1,000 active, 200 recent); when the store held more, the page says so.
+        _historyCapNote = _historyNote == null ? CappedRows.NoteOf(read.Value) : null;
+        _historyRecords = _historyFilter switch
+        {
+            "active" => read.Value.Where(r => r.Status == "Active").ToList(),
+            "acknowledged" => read.Value.Where(r => r.Status == "Acknowledged").ToList(),
+            "resolved" => read.Value.Where(r => r.Status == "Resolved").ToList(),
+            _ => read.Value
+        };
+    }
+
+    private async void OnEngineChanged()
+    {
+        try
+        {
+            // K16: the engine raises this on its own thread; the lists the markup reads are written on the dispatcher.
+            await InvokeAsync(() =>
+            {
+                _activeAlerts = Engine.ActiveAlerts.ToList();
+                _activeAlertCount = Engine.ActiveCount;
+                StateHasChanged();
+            });
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "OnEngineChanged failed in Alerts");
+        }
+    }
+
+    private void ToggleDryRun(ChangeEventArgs e)
+    {
+        // Engine is a singleton, so this write lands process wide: Dry Run suppresses every
+        // notification and every history write for every user of this install, not just this
+        // circuit. Same blast radius as Start, Stop and Run Now, so the same permission.
+        // Refuse BEFORE _dryRun moves, so the checkbox keeps rendering the engine's real state.
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        _dryRun = (bool)(e.Value ?? false);
+        Engine.DryRun = _dryRun;
+        Toast.ShowInfo(_dryRun
+            ? "Dry Run enabled — alerts evaluate but no notifications or history writes"
+            : "Dry Run disabled — alerts will notify and persist");
+    }
+
+    private void OnSeverityChanged(AlertDefinition alert, ChangeEventArgs e)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        // The engine routes on two levels only (AlertEvaluationService.RuntimeSeverity): an alert
+        // declared "Critical" floors at Critical, everything else routes Warning. The catalogue and
+        // both severity selects were collapsed to those two on 2026-08-26 so the label cannot
+        // advertise a granularity the routing does not have. Warning is the safe default.
+        // W6-02 (K7a): read the outcome, as the five handlers below do. A write that did not land says so and the
+        // select shows the stored severity at once, instead of a severity that reverts at the next start.
+        // Round A3-4 (row A3-4-R3), this handler and the five below. INVARIANT: a row save changes ONLY its own
+        // field, on what the service holds NOW, and never changes the row object (the row may be the service's own
+        // object, or an old one that another session's Full Edit has since replaced). So the ONE field goes to the
+        // service by the alert's id (AlertDefinitionService.UpdateAlertField), and after any outcome the row is taken from
+        // the service again (RowNow). Guard: A3FixAlertsTests
+        // (A3_4_R2_a_row_save_that_lands_keeps_a_full_edit_another_holder_saved,
+        // A3_4_R3_no_row_control_changes_the_object_the_service_held) and A3FixAlertEditTests.
+        var severity = e.Value?.ToString() ?? "Warning";
+        var outcome = Definitions.UpdateAlertField(alert.Id, a => a.Severity = severity);   // the severity select: one field, by id
+        alert = RowNow(alert);   // the severity select: the row is the service's definition again
+        if (AlertSaveDidNotLand(outcome))   // R2-MUT-4, the severity select: an alert that is gone from the store was not saved
+        {
+            RedrawRow(alert);   // UI-02, the severity select: the row is sent again, so it shows the stored severity at once
+            Toast.ShowError(AlertSaveFailureText(AlertDefinitionWriteFailed, outcome));
+        }
+    }
+
+    // alerts-r2-10: the Definitions-tab warning/critical/frequency/next-delay/send-email inputs
+    // used to write alert-definitions.json from INLINE @onchange lambdas with no permission check,
+    // in the same row as a Severity select that IS Admin-only — a Viewer or Operator could raise
+    // (silence) every threshold. An inline lambda also has no name, so RbacRound8AlertsHandlerGate's
+    // by-name census and RbacPageGateCensus's per-handler net (which resolves a lambda's CALLED
+    // names to their declarations, and Definitions.UpdateAlert has none locally) were both blind to
+    // it — the gate-change-shapes-are-a-blind-spot lesson. Each write is now a NAMED handler gated
+    // on manage_alerts exactly like OnSeverityChanged, refusing before it mutates, and surfacing a
+    // failed write instead of a silent success (the alerts-r2-11 shape, applied to these five too).
+    // Round A3-4 (R2-MUT-4): each tests its save through AlertSaveDidNotLand, so an alert that is gone from the
+    // store is said, not shown as saved (the invariant is at AlertGoneNote).
+    private void OnWarningThresholdChanged(AlertDefinition alert, ChangeEventArgs e)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        // Round A3-4 (row A3-4-R3): ONE field, by the alert's id, on what the service holds now; the row object is
+        // never changed, and the row is taken from the service again after any outcome (the invariant is at RowNow).
+        double? warning = double.TryParse(e.Value?.ToString(), out var val) ? val : null;
+        var outcome = Definitions.UpdateAlertField(alert.Id, a => a.Thresholds.Warning = warning);   // the warning box: one field, by id
+        alert = RowNow(alert);   // the warning box: the row is the service's definition again
+        if (AlertSaveDidNotLand(outcome))   // R2-MUT-4, the warning box
+        {
+            RedrawRow(alert);   // UI-02, the warning box: the row is sent again with the stored value
+            Toast.ShowError(AlertSaveFailureText(AlertDefinitionWriteFailed, outcome));
+        }
+    }
+
+    private void OnCriticalThresholdChanged(AlertDefinition alert, ChangeEventArgs e)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        // Round A3-4 (row A3-4-R3): ONE field, by the alert's id, on what the service holds now; the row object is
+        // never changed, and the row is taken from the service again after any outcome (the invariant is at RowNow).
+        double? critical = double.TryParse(e.Value?.ToString(), out var val) ? val : null;
+        var outcome = Definitions.UpdateAlertField(alert.Id, a => a.Thresholds.Critical = critical);   // the critical box: one field, by id
+        alert = RowNow(alert);   // the critical box: the row is the service's definition again
+        if (AlertSaveDidNotLand(outcome))   // R2-MUT-4, the critical box
+        {
+            RedrawRow(alert);   // UI-02, the critical box: the row is sent again with the stored value
+            Toast.ShowError(AlertSaveFailureText(AlertDefinitionWriteFailed, outcome));
+        }
+    }
+
+    private void OnFrequencySecondsChanged(AlertDefinition alert, ChangeEventArgs e)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        // Round A3-4 (row A3-4-R3): ONE field, by the alert's id, on what the service holds now; the row object is
+        // never changed, and the row is taken from the service again after any outcome (the invariant is at RowNow).
+        var seconds = int.TryParse(e.Value?.ToString(), out var val) ? val : 300;
+        var outcome = Definitions.UpdateAlertField(alert.Id, a => a.FrequencySeconds = seconds);   // the frequency box: one field, by id
+        alert = RowNow(alert);   // the frequency box: the row is the service's definition again
+        if (AlertSaveDidNotLand(outcome))   // R2-MUT-4, the frequency box
+        {
+            RedrawRow(alert);   // UI-02, the frequency box: the row is sent again with the stored value
+            Toast.ShowError(AlertSaveFailureText(AlertDefinitionWriteFailed, outcome));
+        }
+    }
+
+    private void OnNextAlertDelayChanged(AlertDefinition alert, ChangeEventArgs e)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        // Round A3-4 (row A3-4-R3): ONE field, by the alert's id, on what the service holds now; the row object is
+        // never changed, and the row is taken from the service again after any outcome (the invariant is at RowNow).
+        var minutes = int.TryParse(e.Value?.ToString(), out var val) ? val : 0;
+        var outcome = Definitions.UpdateAlertField(alert.Id, a => a.NextAlertDelayMinutes = minutes);   // the next-delay box: one field, by id
+        alert = RowNow(alert);   // the next-delay box: the row is the service's definition again
+        if (AlertSaveDidNotLand(outcome))   // R2-MUT-4, the next-delay box
+        {
+            RedrawRow(alert);   // UI-02, the next-delay box: the row is sent again with the stored value
+            Toast.ShowError(AlertSaveFailureText(AlertDefinitionWriteFailed, outcome));
+        }
+    }
+
+    private void OnSendEmailChanged(AlertDefinition alert, ChangeEventArgs e)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        // Round A3-4 (row A3-4-R3): ONE field, by the alert's id, on what the service holds now; the row object is
+        // never changed, and the row is taken from the service again after any outcome (the invariant is at RowNow).
+        var sendEmail = (bool)(e.Value ?? false);
+        var outcome = Definitions.UpdateAlertField(alert.Id, a => a.SendEmail = sendEmail);   // the send-email box: one field, by id
+        alert = RowNow(alert);   // the send-email box: the row is the service's definition again
+        if (AlertSaveDidNotLand(outcome))   // R2-MUT-4, the send-email box
+        {
+            RedrawRow(alert);   // UI-02, the send-email box: the row is sent again with the stored value
+            Toast.ShowError(AlertSaveFailureText(AlertDefinitionWriteFailed, outcome));
+        }
+    }
+
+    /// <summary>F7 (lane desktop-defers-to-service): while the service runs monitoring it owns acknowledgement (its
+    /// engine keeps suppression in memory), so this window's Acknowledge buttons are disabled.</summary>
+    private static bool ServiceOwnsAck => HostRole.DefersToHost<AlertEvaluationService>();
+
+    private void ToggleEngine()
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        if (HostRole.DefersToHost<AlertEvaluationService>()) { Toast.ShowWarning(HostRole.HostOwnsMonitoring()); return; }   // INV-DS4
+        if (Engine.IsRunning)
+            Engine.Stop();
+        else
+            Engine.Start();
+    }
+
+    private async Task RunNow()
+    {
+        // EvaluateAllAsync is one full cycle of the engine ToggleEngine starts: it enforces the
+        // retention policy (deleting history), auto-acknowledges stale alerts, and evaluates every
+        // enabled alert against every enabled server connection with notifications live.
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        if (HostRole.DefersToHost<AlertEvaluationService>()) { Toast.ShowWarning(HostRole.HostOwnsMonitoring()); return; }   // INV-DS4
+        Toast.ShowInfo("Running alert evaluation...");
+        await Engine.EvaluateAllAsync();
+        LoadData();
+        Toast.ShowSuccess("Alert evaluation complete");
+    }
+
+    private void ToggleAlert(AlertDefinition alert, bool enabled)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        // alerts-r2-11: only reflect the toggle in the UI if the write actually landed. A
+        // WriteFailed means the change never reached disk and would revert on restart, so the
+        // checkbox must not move and the operator must be told, not shown a silent success.
+        // Round A3-4 (row A3-4-R3): the row object is never written. SetAlertEnabled is the service's UpdateAlertField with
+        // the one field; afterwards the row is taken from the service again (RowNow), so the box shows what the
+        // service holds, whether the save landed or not. Guard: A3FixAlertsTests, A3FixAlertEditTests.
+        var outcome = Definitions.SetAlertEnabled(alert.Id, enabled);
+        alert = RowNow(alert);   // ToggleAlert: the row is the service's definition again; the row object is never written
+        if (AlertSaveDidNotLand(outcome))   // R2-MUT-4, the enabled box: an alert that is gone from the store was not switched
+        {
+            Toast.ShowError(AlertSaveFailureText("Nothing was saved. The alert definitions file could not be written "
+                + "(disk full, file locked, or permissions denied). The alert is unchanged. Check the log, then try again.", outcome));
+            RedrawRow(alert); return;   // UI-02: the checkbox goes back to the value on disk at once
+        }
+    }
+
+    private void EditAlert(AlertDefinition alert)
+    {
+        // Clone for editing, through the SAME serialisation that persists it.
+        //
+        // This used to be a hand-written property list, and a hand-written list is a census that
+        // silently goes stale: SaveEdit hands the clone to UpdateAlert, which REPLACES the stored
+        // definition with it and writes the file, so every property the list forgot was deleted
+        // from disk the first time an operator opened that alert and pressed Save. It had already
+        // forgotten canBaseline and requiresOnPrem, and it would have forgotten valueKind - which
+        // would have quietly returned six alerts to comparing a since-startup counter total
+        // against a per-second threshold (2026-08-23).
+        //
+        // A round-trip through the alert's own JSON contract cannot fall behind that contract:
+        // whatever gets saved is exactly what gets cloned, including any property added later.
+        //
+        // Round A3-4 (row A3-4-R3): the form opens on what the SERVICE holds now, not on the row. A row can be an
+        // old object (another session's Full Edit replaces the stored definition), and SaveEdit sends the whole
+        // clone, so a clone of an old row would write the old values back over that Full Edit.
+        // Guard: A3FixAlertsTests.A3_4_R3_full_edit_opens_on_what_the_service_holds_now.
+        alert = Definitions.GetAlert(alert.Id) ?? alert;   // EditAlert: the service's definition now; the row only when the alert is gone from the store
+        _editingAlert = System.Text.Json.JsonSerializer.Deserialize<AlertDefinition>(
+            System.Text.Json.JsonSerializer.Serialize(alert));
+        if (_editingAlert == null) return;
+        _editWarning = alert.Thresholds.Warning;
+        _editCritical = alert.Thresholds.Critical;
+        // INV-Q2a (lane service-first-U3): 0 is "not set". Opening a shipped alert (delay 0) used to put 0 in this
+        // box, and saving wrote 0 into both fields, which made the cooldown zero. Blank means the global cooldown.
+        _editNextAlertDelayMinutes = alert.NextAlertDelayMinutes is > 0 ? alert.NextAlertDelayMinutes
+            : alert.CooldownMinutes is > 0 ? alert.CooldownMinutes : null;
+        _editEscalationMode = alert.EscalationThresholdEvents > 0 ? "events" : "time";
+        _testQueryResult = null;
+        _testQueryError = null;
+        _showAllFields = false;
+    }
+
+    private void SaveEdit()
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        if (_editingAlert == null) return;
+        _editingAlert.Thresholds.Warning = _editWarning;
+        _editingAlert.Thresholds.Critical = _editCritical;
+        _editingAlert.NextAlertDelayMinutes = _editNextAlertDelayMinutes;
+        _editingAlert.CooldownMinutes = _editNextAlertDelayMinutes; // keep legacy field in sync
+        if (_editEscalationMode == "time") { _editingAlert.EscalationThresholdEvents = 0; _editingAlert.EscalationWindowMinutes = 0; }
+        // alerts-r2-11: a WriteFailed leaves the definition unchanged on disk; do not close the
+        // editor with a green "saved" over a write that never happened and would revert on restart.
+        // A3 re-gate (A3-3 twin): the outcome goes through SaveDidNotLand, the page's one test of it. Round A3-4
+        // (R2-MUT-4): through AlertSaveDidNotLand, which adds the alert that is gone from the store. The editor
+        // stays open with the edit, and the text says the alert is gone.
+        // Guard: A3FixAlertsTests.A3_4_MUT4_the_full_edit_says_the_alert_is_gone_and_stays_open, and the tripwire
+        // A3_4_source_text_every_handler_that_saves_one_alert_tests_its_outcome_through_AlertSaveDidNotLand.
+        // Row A3-4-R3: this is the ONE whole-definition save of the product. The editor is a form that EditAlert
+        // opened on what the service held then, and the last writer wins (recorded, not changed). Every other save of
+        // an alert sends one field. Tripwire: A3FixAlertEditTests.A3_4_R3_source_text_the_whole_object_writers_have_only_their_ruled_callers.
+        var outcome = Definitions.UpdateAlert(_editingAlert);
+        if (AlertSaveDidNotLand(outcome))   // SaveEdit: a failed, a refused and a gone-alert save all keep the editor open
+        {
+            Toast.ShowError(AlertSaveFailureText("Nothing was saved. The alert definitions file could not be written "
+                + "(disk full, file locked, or permissions denied). Your edit is not stored. Check the log, then try again.", outcome));
+            return;
+        }
+        _allAlerts = Definitions.GetAllAlerts();
+        _editingAlert = null;
+        Toast.ShowSuccess("Alert definition saved");
+    }
+
+    private void CancelEdit()
+    {
+        _editingAlert = null;
+        _testQueryResult = null;
+        _testQueryError = null;
+    }
+
+    private async Task TestQuery()
+    {
+        if (!NoPants.TryPass("Testing an alert query", out var npReason)) { Toast.ShowWarning(npReason); return; }
+        // This opens a connection to ConnectionManager.CurrentServer and executes the alert's
+        // operator-supplied SQL on it. The verb net names only sw.Stop and trimmed.ImportRow here,
+        // neither of which leaves the process, so the gate is on what the body actually does.
+        if (!MayRunSessionDdl) { Toast.ShowWarning(RunScriptsRefusal); return; }
+        // C4-CLASS: a routed alert's query is not what the alert runs. The button is disabled for
+        // one; this refuses the handler too, so nothing that reaches it runs that text.
+        if (EditingAlertRouted) return;
+        if (_editingAlert == null || string.IsNullOrWhiteSpace(_editingAlert.Query)) return;
+
+        var target = SelectedServerResolver.Resolve(ConnectionManager, InstanceSelector);
+        if (target == null)
+        {
+            Toast.ShowWarning("No server selected — go to Servers and connect first");
+            return;
+        }
+
+        _testingQuery = true;
+        _testQueryResult = null;
+        _testQueryError = null;
+        StateHasChanged();
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        // K8: a timeout (-2) after the connection opened is "the server did not answer in time", not "could not reach
+        // the server". Only this method knows which, so it says so through the FixContext it passes.
+        var connectionOpened = false;
+        try
+        {
+            // One server, the one the label beside the button names (ServerListConnectionCensusTests).
+            var connString = target.Record.GetConnectionString(target.Server, "master");
+            var dt = new DataTable();
+
+            await Task.Run(async () =>
+            {
+                using var conn = new SqlConnection(connString);
+                await conn.OpenAsync();
+                connectionOpened = true;
+                using var cmd = new SqlCommand(_editingAlert.Query, conn) { CommandTimeout = 15 };
+                using var reader = await cmd.ExecuteReaderAsync();
+                dt.Load(reader);
+            });
+
+            sw.Stop();
+            _testQueryElapsed = sw.ElapsedMilliseconds < 1000
+                ? $"{sw.ElapsedMilliseconds}ms"
+                : $"{sw.Elapsed.TotalSeconds:F1}s";
+
+            // Limit to 50 rows for display
+            if (dt.Rows.Count > 50)
+            {
+                var trimmed = dt.Clone();
+                for (int i = 0; i < 50; i++)
+                    trimmed.ImportRow(dt.Rows[i]);
+                _testQueryResult = trimmed;
+                _testQueryElapsed += " (showing first 50)";
+            }
+            else
+            {
+                _testQueryResult = dt;
+            }
+        }
+        catch (SqlException ex)
+        {
+            sw.Stop();
+            _testQueryError = SafeErrorText.ForOwnQuery(ex, UserState, Logger, connectionOpened ? FixContext.OwnLimitQuery : FixContext.CheckRun);
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            _testQueryError = SafeErrorText.ForOwnQuery(ex, UserState, Logger, connectionOpened ? FixContext.OwnLimitQuery : FixContext.CheckRun);
+        }
+        finally
+        {
+            _testingQuery = false;
+            StateHasChanged();
+        }
+    }
+
+    private void AcknowledgeOne(AlertState alert)
+    {
+        if (!UserState.IsAuthorized("acknowledge_alerts"))
+        { Toast.ShowWarning("Insufficient permissions. Operator role required."); return; }
+        if (ServiceOwnsAck) { Toast.ShowWarning(HostRole.HostOwnsAcknowledgement()); return; }   // F7
+        Engine.AcknowledgeAlert(alert.AlertId, alert.ServerName);
+        _activeAlerts = Engine.ActiveAlerts.ToList();
+        _activeAlertCount = Engine.ActiveCount;
+    }
+
+    private void AcknowledgeAll()
+    {
+        if (!UserState.IsAuthorized("acknowledge_alerts"))
+        { Toast.ShowWarning("Insufficient permissions. Operator role required."); return; }
+        if (ServiceOwnsAck) { Toast.ShowWarning(HostRole.HostOwnsAcknowledgement()); return; }   // F7
+        Engine.AcknowledgeAll();
+        _activeAlerts = Engine.ActiveAlerts.ToList();
+        _activeAlertCount = Engine.ActiveCount;
+    }
+
+    /// <summary>The row's email tick title (E24): when every notifying alert already goes by email, the tick is not needed.</summary>
+    private string EmailTickTitle(AlertDefinition alert)
+        => _globalDefaults.EmailNotifyingAlerts == true ? "Email: on for every alert that notifies; this tick is not needed"
+         : alert.SendEmail ? "Email on trigger — click to disable" : "No email on trigger — click to enable";   // voice-lint:allow pre-existing titles, unchanged; only moved here
+
+    /// <summary>The repeat-notification delay in force for this alert (INV-Q2a): its own delay above zero, else its
+    /// cooldown above zero, else the global cooldown. 0 in either field means "not set".</summary>
+    private int EffectiveDelayMinutes(AlertDefinition a)
+        => a.NextAlertDelayMinutes is > 0 ? a.NextAlertDelayMinutes.Value
+         : a.CooldownMinutes is > 0 ? a.CooldownMinutes.Value
+         : _globalDefaults.CooldownMinutes;
+
+    private void OnQuietCauseChanged(ChangeEventArgs e)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        SaveNotificationDefault("QuietCauseAlerts", e);
+    }
+
+    private void OnEmailRouteChanged(ChangeEventArgs e)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        SaveNotificationDefault("EmailNotifyingAlerts", e);
+    }
+
+    /// <summary>Lane service-first-U3 (E23): one of the two notification defaults, audited. Round A3-4 (row
+    /// A3-4-R3): the page edits a copy and never sends it. The ONE checkbox's field goes to the service
+    /// (AlertDefinitionService.UpdateGlobalDefaultsField), which sets it on what it holds NOW, so a value another session
+    /// saved in any other field survives. A save that did not land (SaveDidNotLand) changes nothing in the service;
+    /// the page reads the service again and gives the settings grid a new key (RereadGlobalDefaults), so the checkbox
+    /// shows the stored value at once (re-gate A3R-UI-01). After a save that landed the page takes a fresh copy of
+    /// what the service holds too. The invariant is at _globalDefaultsKey.
+    /// Guard: A3FixAlertsTests, A3FixAlertEditTests.</summary>
+    private void SaveNotificationDefault(string which, ChangeEventArgs e)
+    {
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        var on = e.Value is bool b ? b : bool.TryParse(e.Value?.ToString(), out var p) && p;
+        // The audit row's old value: what the service holds just before the save. Read, never kept.
+        var old = which == "QuietCauseAlerts" ? Definitions.GetGlobalDefaults().QuietCauseAlerts : Definitions.GetGlobalDefaults().EmailNotifyingAlerts;
+        var outcome = which == "QuietCauseAlerts"
+            ? Definitions.UpdateGlobalDefaultsField(d => d.QuietCauseAlerts = on)   // SaveNotificationDefault: the quiet cause box, its one field on what the service holds now
+            : Definitions.UpdateGlobalDefaultsField(d => d.EmailNotifyingAlerts = on);   // SaveNotificationDefault: the email box, its one field on what the service holds now
+        if (SaveDidNotLand(outcome))   // A3R-UI-01: a refused save is handled as a failed one
+        {
+            RereadGlobalDefaults();   // SaveNotificationDefault: the service's values and a new grid key, so the checkbox is sent again
+            Toast.ShowError("Nothing was saved. The alert definitions file could not be written "
+                + "(disk full, file locked, or permissions denied). Your global settings are not stored. Check the log, then try again.");
+            return;
+        }
+        _globalDefaults = FreshGlobalDefaults();   // SaveNotificationDefault landed: a fresh copy of what the service holds now, another session's save included
+        AuditLog.LogConfigurationChange("AlertNotificationDefaults", which, old?.ToString(), on.ToString(), UserState.IdentityKey);
+        Toast.ShowSuccess("Global alert settings saved");
+    }
+
+    /// <summary>The reminder, auto-acknowledge, retention and enabled inputs of the Global Settings grid. Each is
+    /// bound with @bind:after (a binding syntax the per-handler census could not see until 2026-08-10) through a
+    /// lambda that only calls this handler with the input's ONE field. Round A3-4 (row A3-4-R3): @bind has written
+    /// the entered value into the page's copy; this hands the service that ONE field
+    /// (AlertDefinitionService.UpdateGlobalDefaultsField), and the service sets it on what it holds NOW, so a value another
+    /// session saved in any other field survives. A save that did not land changes nothing in the service; the page
+    /// reads the service again and re-keys the grid (RereadGlobalDefaults). After a save that landed the page takes
+    /// a fresh copy of what the service holds too. The invariant is at _globalDefaultsKey.
+    /// Guard: A3FixAlertsTests, A3FixAlertEditTests.</summary>
+    private void SaveGlobalDefaults(string field)
+    {
+        // RetentionDays here decides when alert history is deleted.
+        if (!MayManageAlerts) { Toast.ShowWarning(ManageAlertsRefusal); return; }
+        // alerts-r2-11: RetentionDays here decides when alert history is deleted — a silent
+        // WriteFailed here would toast success over a setting that reverts on restart.
+        var entered = _globalDefaults;   // the page's copy, the edit buffer: ONE field is read from it below, and it is never sent
+        // B0-1: a number outside its input's range is refused BEFORE the service call. An emptied box binds 0, and 0
+        // retention or auto-acknowledge would purge or acknowledge every alert. Nothing is written; the box shows
+        // the saved value again. The ranges are AlertGlobalRanges, the same constants as the inputs' min and max.
+        if (GlobalRangeRefusal(field, entered) is { } refusal)
+        {
+            RereadGlobalDefaults();
+            Toast.ShowWarning(refusal);
+            return;
+        }
+        StoreWriteOutcome outcome;
+        switch (field)
+        {
+            case CooldownField: outcome = Definitions.UpdateGlobalDefaultsField(d => d.CooldownMinutes = entered.CooldownMinutes); break;
+            case AutoAcknowledgeField: outcome = Definitions.UpdateGlobalDefaultsField(d => d.AutoAcknowledgeHours = entered.AutoAcknowledgeHours); break;
+            case RetentionField: outcome = Definitions.UpdateGlobalDefaultsField(d => d.RetentionDays = entered.RetentionDays); break;
+            case EnabledField: outcome = Definitions.UpdateGlobalDefaultsField(d => d.Enabled = entered.Enabled); break;
+            default: throw new ArgumentOutOfRangeException(nameof(field), field, "Not an input of the Global Settings grid.");
+        }
+        if (SaveDidNotLand(outcome))
+        {
+            RereadGlobalDefaults();   // SaveGlobalDefaults: the service's values and a new grid key, so the four inputs are sent again
+            Toast.ShowError("Nothing was saved. The alert definitions file could not be written "
+                + "(disk full, file locked, or permissions denied). Your global settings are not stored. Check the log, then try again.");
+            return;
+        }
+        _globalDefaults = FreshGlobalDefaults();   // SaveGlobalDefaults landed: a fresh copy of what the service holds now, another session's save included
+        Toast.ShowSuccess("Global alert settings saved");
+    }
+
+    /// <summary>B0-1: the warning for a Global Settings number outside its input's range, or null when it may be saved.</summary>
+    internal static string? GlobalRangeRefusal(string field, AlertGlobalDefaults entered)
+    {
+        (string Label, int Value, int Min, int Max)? check = field switch
+        {
+            CooldownField => ("Reminder every (minutes)", entered.CooldownMinutes, AlertGlobalRanges.ReminderMin, AlertGlobalRanges.ReminderMax),
+            AutoAcknowledgeField => ("Auto-Ack (hrs)", entered.AutoAcknowledgeHours, AlertGlobalRanges.AutoAcknowledgeMin, AlertGlobalRanges.AutoAcknowledgeMax),
+            RetentionField => ("Retention (days)", entered.RetentionDays, AlertGlobalRanges.RetentionMin, AlertGlobalRanges.RetentionMax),
+            _ => null,
+        };
+        if (check is not { } c || AlertGlobalRanges.InRange(c.Value, c.Min, c.Max)) return null;
+        return $"Not saved: {c.Label} must be from {c.Min} to {c.Max}. The box shows the saved value.";
+    }
+
+    private static string GetSeverityColor(string severity) => severity.ToLower() switch
+    {
+        "critical" => "var(--red)",
+        "high" => "var(--orange)",
+        "warning" or "medium" => "var(--yellow)",
+        _ => "var(--accent)"
+    };
+
+    private static string GetStatusBadgeClass(string status) => status switch
+    {
+        "Active" => "severity-warning",
+        "Acknowledged" => "severity-info",
+        "Resolved" => "",
+        _ => ""
+    };
+
+    private string GetCategoryName(string categoryId) =>
+        _categories.FirstOrDefault(c => c.Id == categoryId)?.Name ?? categoryId;
+
+    private static string FormatUnit(string unit) => unit switch
+    {
+        "percent" => "%",
+        "seconds" => "sec",
+        "milliseconds" => "ms",
+        "megabytes" => "MB",
+        "hours" => "hrs",
+        "minutes" => "min",
+        "count" => "#",
+        "per_second" => "/s",
+        "per_minute" => "/m",
+        "event" => "evt",
+        _ => unit
+    };
+
+    private static string FormatFrequency(int seconds)
+    {
+        if (seconds < 60) return $"{seconds}s";
+        if (seconds < 3600) return $"{seconds / 60}m";
+        if (seconds < 86400) return $"{seconds / 3600}h";
+        return $"{seconds / 86400}d";
+    }
+
+    /// <summary>
+    /// The one server an Extended Events deploy runs its DDL on, resolved ONCE and named in a confirm
+    /// step; null when there is none or the operator declines. The caller builds its connection from
+    /// the target this returns and never resolves again: ServerConnectionManager and
+    /// GlobalInstanceSelector are process-wide singletons, so another session can move either while
+    /// the prompt is open. Before this the deploys took the FIRST record's whole ServerNames list with
+    /// no prompt (ServerListConnectionCensusTests; AlertsSessionDeployTargetTests exercises it).
+    /// </summary>
+    private async Task<ServerTarget?> ConfirmSessionTargetAsync(string sessionName)
+    {
+        var target = SelectedServerResolver.Resolve(ConnectionManager, InstanceSelector);
+        if (target == null)
+        {
+            Toast.ShowWarning(NoServerSelectedNote);
+            return null;
+        }
+
+        // The type argument must be bool. Over a real circuit the answer arrives as JSON, and
+        // InvokeAsync<object> hands back a JsonElement, which is never a bool, so OK read as Cancel
+        // (AlertsSessionDeployTargetTests answers through DotNetDispatcher.EndInvokeJS to catch it).
+        // The structural guard over every confirm site is JsConfirmReadAsBoolCensusTests.
+        var ok = await JS.InvokeAsync<bool>("confirm", $"Create and start the {sessionName} session on {target.Server}?");
+        return ok ? target : null;
+    }
+
+    private async Task DeployComprehensiveSession()
+    {
+        if (!NoPants.TryPass("Deploying the ComprehensiveMonitor session", out var npReason)) { Toast.ShowWarning(npReason); return; } // voice-lint:allow - names the server-side ComprehensiveMonitor session
+        if (!MayRunSessionDdl) { Toast.ShowWarning(RunScriptsRefusal); return; }
+        var target = await ConfirmSessionTargetAsync("ComprehensiveMonitor");
+        if (target == null) return;
+
+        try
+        {
+            var connStr = target.Record.GetConnectionString(target.Server, "master");
+            var result = await XEventService.CreateSessionAsync(connStr, "ComprehensiveMonitor", "error_reported", "severity >= 17");
+            if (result.StartsWith("Error"))
+            {
+                Toast.ShowError(result);
+            }
+            else
+            {
+                Toast.ShowSuccess("Comprehensive XE session deployed"); // voice-lint:allow - the toast names the server-side ComprehensiveMonitor session created on the next line
+                // M2 twin (lane bundle-operator-error-text, C15): the session was created; a failed start is said, not dropped.
+                var start = await XEventService.StartSessionAsync(connStr, "ComprehensiveMonitor");
+                if (start.StartsWith("Error")) Toast.ShowError("Session created but not started", start);
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.ShowError("Failed to deploy session", ex);
+        }
+    }
+
+    private async Task DeployDeadlockSession()
+    {
+        if (!NoPants.TryPass("Deploying the Deadlock session", out var npReason)) { Toast.ShowWarning(npReason); return; }
+        if (!MayRunSessionDdl) { Toast.ShowWarning(RunScriptsRefusal); return; }
+        var target = await ConfirmSessionTargetAsync("DeadlockMonitor");
+        if (target == null) return;
+
+        try
+        {
+            var connStr = target.Record.GetConnectionString(target.Server, "master");
+            var result = await XEventService.CreateSessionAsync(connStr, "DeadlockMonitor", "xml_deadlock_report");
+            if (result.StartsWith("Error"))
+            {
+                Toast.ShowError(result);
+            }
+            else
+            {
+                Toast.ShowSuccess("Deadlock XE session deployed");
+                // M2 twin (lane bundle-operator-error-text, C15): the session was created; a failed start is said, not dropped.
+                var start = await XEventService.StartSessionAsync(connStr, "DeadlockMonitor");
+                if (start.StartsWith("Error")) Toast.ShowError("Session created but not started", start);
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.ShowError("Failed to deploy session", ex);
+        }
+    }
+
+    private async Task DeployErrorSession()
+    {
+        if (!NoPants.TryPass("Deploying the Error session", out var npReason)) { Toast.ShowWarning(npReason); return; }
+        if (!MayRunSessionDdl) { Toast.ShowWarning(RunScriptsRefusal); return; }
+        var target = await ConfirmSessionTargetAsync("ErrorMonitor");
+        if (target == null) return;
+
+        try
+        {
+            var connStr = target.Record.GetConnectionString(target.Server, "master");
+            var result = await XEventService.CreateSessionAsync(connStr, "ErrorMonitor", "error_reported", "severity >= 17");
+            if (result.StartsWith("Error"))
+            {
+                Toast.ShowError(result);
+            }
+            else
+            {
+                Toast.ShowSuccess("Error XE session deployed");
+                // M2 twin (lane bundle-operator-error-text, C15): the session was created; a failed start is said, not dropped.
+                var start = await XEventService.StartSessionAsync(connStr, "ErrorMonitor");
+                if (start.StartsWith("Error")) Toast.ShowError("Session created but not started", start);
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.ShowError("Failed to deploy session", ex);
+        }
+    }
+
+    private async Task ViewSessions()
+    {
+        // A read, so no prompt; it reads the server the deploys above would reach, so what an
+        // operator deployed is what they see here (ServerListConnectionCensusTests).
+        var target = SelectedServerResolver.Resolve(ConnectionManager, InstanceSelector);
+        if (target == null)
+        {
+            Toast.ShowWarning(NoServerSelectedNote);
+            return;
+        }
+
+        try
+        {
+            var sessions = await XEventService.GetSessionsAsync(target.Record.GetConnectionString(target.Server, "master"));
+            if (sessions.Count == 0)
+            {
+                // Gate G3-6: an empty list is a clean claim only with VIEW SERVER STATE (critic B3-C1), as on /xevents.
+                var c = CleanClaimGuard.Render(CleanClaimKind.XeSessionsNone, sessions.ViewServerStateHeld, "the monitoring login lacks VIEW SERVER STATE");
+                if (c.Clean) Toast.ShowInfo(c.Text); else Toast.ShowWarning(c.Text);
+                return;
+            }
+            var message = string.Join("\n", sessions.Select(s => $"{s.Name}: {(s.IsEnabled ? "Running" : "Stopped")}"));
+            Toast.ShowInfo($"Active XE sessions on {target.Server}:\n{message}");
+        }
+        catch (Exception ex)
+        {
+            Toast.ShowError("Failed to load sessions", ex);
+        }
+    }
+
+    private MarkupString GetStatusIcon(string status)
+    {
+        return status switch
+        {
+            "Active" => new MarkupString("<i class='fas fa-play' style='color:green; font-size:12px;'></i>"),
+            "Inactive" => new MarkupString("<i class='fas fa-pause' style='color:orange; font-size:12px;'></i>"),
+            "Acknowledged" => new MarkupString("<i class='fas fa-check' style='color:blue; font-size:12px;'></i>"),
+            // The three icon cases above are constant, trusted markup. The fallthrough renders an
+            // arbitrary status string; HTML-encode it so it cannot inject markup into this
+            _ => new MarkupString(System.Net.WebUtility.HtmlEncode(status))
+        };
+    }
+
+    private string GetBackgroundColor(string severity)
+    {
+        return severity switch
+        {
+            "Critical" => "rgba(220, 38, 38, 0.1)",
+            "High" => "rgba(245, 158, 11, 0.1)",
+            "Medium" => "rgba(59, 130, 246, 0.1)",
+            "Low" => "rgba(34, 197, 94, 0.1)",
+            _ => "transparent"
+        };
+    }
+
+    // Both step from the CLAMPED page, so a click after the list shrank moves from the page the
+    // operator can see rather than from a stale one.
+    private void NextAlertPage()
+    {
+        _alertPage = Math.Min(CurrentAlertPage + 1, AlertTotalPages);
+    }
+
+    private void PrevAlertPage()
+    {
+        _alertPage = Math.Max(CurrentAlertPage - 1, 1);
+    }
+
+    public void Dispose()
+    {
+        Engine.OnAlertsChanged -= OnEngineChanged;
+    }
+}

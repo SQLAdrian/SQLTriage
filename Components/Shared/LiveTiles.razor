@@ -1,0 +1,100 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@*
+    The live timeline's tile strip (lane live-timeline-tiles, step 4a, section 4.4; meta
+    evidence/live-sessions-timeline-2026-11-19/BRIEF-step4a-live-timeline-tiles.md with its critic and small-build rulings).
+    Parameters only: it injects no service and raises no event (tiles never pin the cursor, D6), so it needs no
+    RbacComponentGateCensusTests row. It reads nothing but the ring, the time on show and the alert rules the page gives it
+    (V1: no server read). Every string and attribute value comes from LiveTileLayout (pure, invariant culture, pinned by
+    LiveTileLayoutTests and LiveLaneGeometryTests.X7_*). SVG with classes only: no style attribute, no fill or stroke
+    attribute; the colours are in wwwroot/css/SessionsTimeline.css (LiveLaneGeometryTests.U6_* reads this file too).
+*@
+
+<div class="live-tiles">
+    <div class="live-tiles-title">Drives and availability groups <span class="live-tiles-asof">@_strip.AsOf</span></div>
+    @foreach (var n in _strip.Notes)
+    {
+        <div class="live-tiles-status">@n</div>
+    }
+    <div class="live-tiles-row">
+        @foreach (var d in _strip.Drives)
+        {
+            <div class="@d.TileClass">
+                <div class="live-tile-head"><span class="live-tile-name">@d.Title</span> <span class="live-tile-roles">@d.Roles</span> <span class="live-tile-level">@d.LevelText</span></div>
+                <div class="live-tile-free">
+                    @if (d.FreeRead)
+                    {
+                        <svg class="live-tile-freebar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="@d.Free">
+                            <rect class="live-tile-free-track" x="0" y="0" width="100" height="6" />
+                            <rect class="@d.FreeClass" x="0" y="0" width="@d.FreeWidth" height="6" />
+                        </svg>
+                    }
+                    <span class="live-tile-freetext">@d.Free</span>
+                </div>
+                <svg class="live-tile-spark" viewBox="@d.Spark.ViewBox" preserveAspectRatio="none" role="img" aria-label="@(d.Spark.FirstLabel + " and " + d.Spark.SecondLabel)">
+                    @foreach (var l in d.Spark.Lines)
+                    {
+                        <polyline class="@l.Class" points="@l.Points" />
+                    }
+                    @foreach (var p in d.Spark.Dots)
+                    {
+                        <polyline class="@p.Class" points="@p.Points" />
+                    }
+                </svg>
+                <div class="live-tile-key"><span class="live-tile-key-a">@d.Spark.FirstLabel</span> <span class="live-tile-key-b">@d.Spark.SecondLabel</span> <span class="live-tile-top">@d.Spark.Top</span></div>
+                <div class="live-tile-nums">@d.ReadRate; @d.WriteRate</div>
+                <div class="live-tile-nums">@d.ReadLatency; @d.WriteLatency</div>
+                @if (d.Worst.Length > 0)
+                {
+                    <div class="live-tile-worst">@d.Worst</div>
+                }
+                <div class="live-tile-counted">@d.Counted</div>
+            </div>
+        }
+        @foreach (var r in _strip.Replicas)
+        {
+            <div class="@r.TileClass">
+                <div class="live-tile-head"><span class="live-tile-name">@r.Title</span> <span class="live-tile-roles">@r.Kind</span> <span class="live-tile-level">@r.LevelText</span></div>
+                <div class="live-tile-role">@r.RoleState</div>
+                <svg class="live-tile-spark" viewBox="@r.Spark.ViewBox" preserveAspectRatio="none" role="img" aria-label="@(r.Spark.FirstLabel + " and " + r.Spark.SecondLabel)">
+                    @foreach (var l in r.Spark.Lines)
+                    {
+                        <polyline class="@l.Class" points="@l.Points" />
+                    }
+                    @foreach (var p in r.Spark.Dots)
+                    {
+                        <polyline class="@p.Class" points="@p.Points" />
+                    }
+                </svg>
+                <div class="live-tile-key"><span class="live-tile-key-a">@r.Spark.FirstLabel</span> <span class="live-tile-key-b">@r.Spark.SecondLabel</span> <span class="live-tile-top">@r.Spark.Top</span></div>
+                <div class="live-tile-nums">@r.SendQueue; @r.SendRate</div>
+                <div class="live-tile-nums">@r.RedoQueue; @r.RedoRate</div>
+                <div class="live-tile-nums">@r.Lag</div>
+                @if (r.Note.Length > 0)
+                {
+                    <div class="live-tile-worst">@r.Note</div>
+                }
+            </div>
+        }
+    </div>
+    <ul class="live-tiles-notes">
+        @foreach (var f in _strip.Footnotes)
+        {
+            <li>@f</li>
+        }
+    </ul>
+</div>
+
+@code {
+    /// <summary>The sampler's ring for one server, oldest first (LiveSessionSampler.GetRing). Read only.</summary>
+    [Parameter] public IReadOnlyList<LiveSample> Ring { get; set; } = Array.Empty<LiveSample>();
+
+    /// <summary>The time on show (server clock): the pinned sample's, or the newest Data sample's when Live (C3-H2, PS2 to PS4).</summary>
+    [Parameter] public DateTime? ShownUtc { get; set; }
+
+    /// <summary>The five alerts' rules, read by the page (H8); null colours nothing and says so (T3).</summary>
+    [Parameter] public LiveTileRules? Rules { get; set; }
+
+    private LiveTileStrip _strip = LiveTileLayout.Build(Array.Empty<LiveSample>(), null, LiveTileRules.None);
+
+    protected override void OnParametersSet() => _strip = LiveTileLayout.Build(Ring ?? Array.Empty<LiveSample>(), ShownUtc, Rules ?? LiveTileRules.None);
+}

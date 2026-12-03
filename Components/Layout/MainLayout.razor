@@ -1,0 +1,718 @@
+<!--/* In the name of God, the Merciful, the Compassionate */-->
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.AspNetCore.Components.Web
+@using SQLTriage.Components.Shared
+@using SQLTriage.Data
+@using Microsoft.Extensions.Logging
+@using Radzen.Blazor
+@inject SQLTriage.Data.Services.KeyboardShortcutService ShortcutSvc
+@inject SQLTriage.Data.UserSettingsService UserSettings
+@inject SQLTriage.Data.ServerConnectionManager ConnectionManager
+@inject SQLTriage.Data.AutoUpdateService AutoUpdate
+@inject SQLTriage.Data.Services.NotificationChannelService ChannelService
+@inject SQLTriage.Data.Services.WelcomeTourService Tour
+@implements IDisposable
+
+@inject SQLTriage.Data.CorrelationIdAccessor CorrelationAccessor
+@inject SQLTriage.Data.Services.AppUserState UserState
+@inject SQLTriage.Data.Services.IRbacEnforcementPostureAccessor PostureAccessor
+@inject SQLTriage.Data.Services.HostEnvironmentInfo HostInfo
+@inject IServiceProvider Services
+
+<!-- Skip link for screen readers -->
+<a href="#main-content" class="skip-link">Skip to main content</a>
+
+<div class="print-header" aria-hidden="true">
+    <span class="print-header-brand"><AppLogoMark alt="" style="height:12px;width:auto;vertical-align:middle;" /> SQLTriage</span>
+    <span class="print-header-date" id="print-header-date"></span>
+</div>
+<div class="print-footer" aria-hidden="true">
+    <span class="print-footer-label">SQLTriage — Internal Use Only</span>
+    <span class="print-footer-page">Page <span class="print-page-num"></span></span>
+</div>
+
+@if (_afterFirstRender)
+{
+    <ErrorBoundary>
+        <ChildContent>
+            <RadzenComponents />
+            <CommandPalette />
+        </ChildContent>
+        <ErrorContent Context="ex">
+            @{ TrackError(ex); }
+        </ErrorContent>
+    </ErrorBoundary>
+}
+
+<div class="app-container" tabindex="0" role="application" aria-label="SQLTriage Application" @onkeydown="HandleKeyDown">
+    <ToastContainer />
+    <ShortcutsDialog IsVisible="@showShortcuts" OnClose="@(() => showShortcuts = false)" />
+    @* ── First-run overlays: NOT RENDERED to a caller who may not write install settings ──
+       Two of these three dismiss themselves by writing UserSettingsService — an INSTALL-wide,
+       persisted, cross-circuit write (HasSeenWelcomeTour, LastSeenVersion, ShowReleaseNotesOnUpdate);
+       the onboarding wizard walks a fresh install into server setup (its OnboardingComplete write
+       was removed 2026-10-26: the flag was never read). They were rendered to everybody, on every route, including the
+       AccessDenied pages: an unauthenticated LAN caller could write four install flags by
+       clicking "Skip for now". Gating at the RENDER rather than only at the handler is what makes
+       that impossible AND avoids the trap a handler-only gate would create — a modal a denied
+       caller can see but can never dismiss. *@
+    @if (_showOnboarding && !OnServerManagementPage)
+    {
+        @* Suppressed on /servers deliberately: that page opens its own Add Server dialog when no
+           server is configured, and this wizard rendered ON TOP of it — two modals at once, text
+           overlapping and unreadable (measured 2026-08-02, server mode, 127.0.0.1:5187/servers).
+           The wizard's only job is to send the caller to /servers; once they are there it is in
+           the way. *@
+        <ShellGate Permission="settings">
+            <OnboardingWizard IsVisible="true" OnComplete="OnOnboardingComplete" />
+        </ShellGate>
+    }
+    @if (_showReleaseNotes)
+    {
+        <ShellGate Permission="settings">
+            <ReleaseNotesModal IsVisible="true" OnClose="OnReleaseNotesClosed" />
+        </ShellGate>
+    }
+    @* I3 (lane bundle-u8-lan-sign-in): a circuit whose sign-in was signed out (in any browser) renders NO route,
+       neither branch, no NavMenu and no notices, and leaves for /auth/login?signedout=1 in OnAfterRenderAsync.
+       Guard: MainLayoutSignedOutRenderTests. *@
+    @if (!SignedOutNow)
+    {
+    <WelcomeTourOverlay />
+
+    <Router AppAssembly="@typeof(MainLayout).Assembly">
+    <Found Context="routeData">
+        <div class="app-layout" role="main" aria-label="Main content area">
+            <NavMenu />
+            <div class="app-content" id="main-content" role="content" aria-label="Page content">
+                @* Global Server Selector *@
+                <div class="global-toolbar">
+                    <div class="global-toolbar-left">
+                        <button class="nav-arrow-btn" @onclick="GoBack" title="Go Back" style="background:transparent; border:none; color:var(--text-secondary); cursor:pointer;"><i class="fa-solid fa-arrow-left"></i></button>
+                        <button class="nav-arrow-btn" @onclick="GoForward" title="Go Forward" style="background:transparent; border:none; color:var(--text-secondary); cursor:pointer;"><i class="fa-solid fa-arrow-right"></i></button>
+                        <ServerSelector Global="true" />
+                    </div>
+                    
+                    <div class="global-user-actions">
+                        @* The Free-tier pill lives IN the header, in flow (it used to be absolutely
+                           positioned under the sticky toolbar, which hid it). *@
+                        <FreeStateBanner HeaderPill="true" />
+                        @* Theme toggle moved to the bottom status bar (StatusBar.razor). *@
+                        @* Settings shortcut: gated on the permission the target page enforces,
+                           not on a raw role. Break-glass scope so the console route into Settings
+                           survives a bad RBAC config. *@
+                        <ShellGate Permission="settings" BreakGlass="true">
+                            <button class="theme-toggle-btn" @onclick='() => Navigation.NavigateTo("/settings")' title="Settings" style="background:transparent; border:none; color:var(--text-secondary); cursor:pointer;">
+                                <i class="fa-solid fa-gear"></i>
+                            </button>
+                        </ShellGate>
+                        <button class="user-profile-btn" @onclick='() => Navigation.NavigateTo("/settings")' title="Settings" style="display:flex; align-items:center; gap:8px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); padding:4px 12px; border-radius:20px; cursor:pointer; color:var(--text-primary); transition: background 0.2s;">
+                            <div style="width:24px; height:24px; border-radius:50%; background:var(--accent); display:flex; align-items:center; justify-content:center; color:white; font-size:12px;">
+                                <i class="fa-solid fa-user"></i>
+                            </div>
+                            <span style="font-size:13px; font-weight:600;">@RoleLabel(UserState?.DisplayRole)</span>
+                        </button>
+                    </div>
+                </div>
+
+                @* Every top-of-page notice renders in ONE container, RenderPageNotices below. *@
+                @((RenderFragment)RenderPageNotices)
+                <ErrorBoundary @ref="_pageErrorBoundary">
+                    <ChildContent>
+                        <div class="page-fade-in" @key="Navigation.Uri">
+                            @* INV-8f widened (U8 4b, SC-08): the routed page goes through SecretEntryGate, the ONE place a
+                               page with password fields is judged for a network caller on plain HTTP (refused, or
+                               warned above, by RequireHttpsFromOtherMachines). Never render
+                               RouteView here directly. Guard: SecretEntryRefusalRenderTests. *@
+                            <SecretEntryGate RouteData="@routeData" Resolved="@UserState.IsResolved" />
+                        </div>
+                    </ChildContent>
+                    <ErrorContent Context="ex">
+                        @{
+                            var corrId = TrackError(ex);
+                        }
+                        <div class="error-boundary" role="alert" aria-live="assertive" style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:50vh;padding:48px 24px;text-align:center;">
+                            <i class="fa-solid fa-triangle-exclamation" style="font-size:48px;color:var(--red);margin-bottom:20px;"></i>
+                            <h2 style="font-size:22px;font-weight:700;color:var(--text-primary);margin:0 0 8px;">Something went wrong</h2>
+                            <p style="font-size:13px;color:var(--text-muted);max-width:480px;margin:0 0 24px;line-height:1.6;">
+                                The page encountered an unexpected error. This has been logged and the development team
+                                can investigate. If this persists, please share reference <code style="background:var(--bg-tertiary);padding:2px 6px;border-radius:3px;font-size:12px;">@corrId</code>.
+                            </p>
+                            <div style="display:flex;gap:12px;">
+                                <button class="btn btn-primary" @onclick="() => _pageErrorBoundary?.Recover()" style="padding:10px 24px;">
+                                    <i class="fa-solid fa-rotate-right" style="margin-right:6px;"></i>Retry
+                                </button>
+                                <button class="btn btn-secondary" @onclick="() => Navigation.NavigateTo(RouteConstants.Guide)" style="padding:10px 24px;">
+                                    <i class="fa-solid fa-house" style="margin-right:6px;"></i>Go to Dashboard
+                                </button>
+                            </div>
+                            @* INV-8e: the stack trace is for the desktop window only. A browser caller, loopback
+                               included, gets the reference above and nothing more. Guard: MainLayoutErrorBoundaryTests. *@
+                            @if (ShowsTechnicalDetails)
+                            {
+                                <details style="margin-top:32px;max-width:480px;text-align:left;">
+                                    <summary style="font-size:11px;color:var(--text-muted);cursor:pointer;">Technical details (for support)</summary>
+                                    <pre style="font-size:10px;color:var(--text-muted);background:var(--bg-secondary);padding:12px;border-radius:4px;margin-top:8px;max-height:200px;overflow:auto;white-space:pre-wrap;">@ex.ToString()</pre>
+                                </details>
+                            }
+                        </div>
+                    </ErrorContent>
+                </ErrorBoundary>
+            </div>
+        </div>
+    </Found>
+    <NotFound>
+        <div class="app-layout" role="alert" aria-live="polite">
+            <NavMenu />
+            <div class="app-content">
+                @((RenderFragment)RenderPageNotices)
+                <div class="not-found">
+                    <h2>Page not found</h2>
+                    <p>The page you're looking for doesn't exist.</p>
+                </div>
+            </div>
+        </div>
+    </NotFound>
+</Router>
+    }
+
+    <StatusBar />
+
+    @* Two deliberately UNGATED shell controls, in the two shapes that defeated round 7's markup
+       census. They are kept, not fixed: they are the permanent proof that authorization stopped
+       being a property of component source when InteractiveAppAdmission moved the boundary into
+       the HTTP pipeline. Read Components/Shared/BoundaryCanary.razor before touching this line. *@
+    <BoundaryCanary />
+</div>
+
+@code {
+
+    /// <summary>
+    /// INVARIANT: every top-of-page notice renders HERE, inside the one <c>.page-notices</c>
+    /// container, in normal flow below the sticky <c>.global-toolbar</c> - never fixed-position,
+    /// never a hand-tuned top offset, never a spacer div. Both router branches call this one method,
+    /// so a notice added here shows on routed pages and on "Page not found" alike. Born from the
+    /// kit-4505 first screen (2026-10-12): the tour card sat at top:16px under the header and over
+    /// the access-control banner, and the banners had two different side margins.
+    /// Guard: PageNoticesLayoutTests (a tripwire on the source text, not a structural guarantee).
+    /// Render it through a RenderFragment cast, never by calling it with the layout's builder variable:
+    /// inside the Router's Found/NotFound child content that variable is the LAYOUT's builder, not the
+    /// fragment's, and writing into it recursed the static renderer into a stack overflow (measured 2026-10-12).
+    /// </summary>
+    private void RenderPageNotices(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder __builder)
+    {
+        // Worded for THIS container's host (INV-8h): desktop server mode shares the WPF
+        // RbacService, whose own flag describes the window, not this browser.
+        var rbacPosture = PostureAccessor.DescribeEnforcementPosture(HostInfo.LoopbackRequiresLocalAdministrator);
+        <div class="page-notices">
+            @* ── Alert-flood mute notice (lane alert-flood-toast-in-the-way): in flow, hideable per window ── *@
+            <AlertMuteNotice />
+
+            @* ── Running-capture overhead notice (I3, lane server-capture-nopants-gate) ── *@
+            <SQLTriage.Components.Shared.CaptureOverheadBanner />
+
+            @* ── Update available banner ── *@
+            @if (_updateAvailable && _updateInfo != null)
+            {
+                <div class="page-notice-bar page-notice-bar--update" role="status">
+                    <i class="fa-solid fa-circle-arrow-up"></i>
+                    <span>Update available: <strong>v@(_updateInfo.Version)</strong></span>
+                    <a href="@RouteConstants.Settings" class="page-notice-bar-link"
+                       @onclick="() => _updateAvailable = false">Go to Settings to update</a>
+                    <button class="page-notice-bar-dismiss" @onclick="() => _updateAvailable = false"
+                            title="Dismiss">&#x2715;</button>
+                </div>
+            }
+
+            @* ── Maintenance mode banner ── *@
+            @if (_maintenanceActive)
+            {
+                <div class="page-notice-bar page-notice-bar--maintenance" role="status">
+                    <i class="fa-solid fa-wrench"></i>
+                    <span><strong>Maintenance mode active</strong>@(_maintenanceUntilText)</span>
+                    @if (BuildModules.Operations)
+                    {
+                        <a href="@RouteConstants.AlertingConfig" class="page-notice-bar-link">
+                            End early →
+                        </a>
+                    }
+                </div>
+            }
+
+            @* ── Global RBAC admission banner (security-8, 2026-08-31) ──
+               Until now the enforcement posture surfaced only in a log WRN and a banner on the
+               Settings page — a page an operator has no reason to open, because nothing THEY
+               did caused a lapse. A previously-enforced install whose store is damaged now
+               fails CLOSED (RbacService.IsAuthorized), so the operator sees viewer, not admin,
+               with no explanation unless this says so. Rendered on EVERY routed page when the
+               posture is a PROBLEM (Lapsed / ConfigDidNotLoad), never on Off/Enforcing.
+
+               EVERY WORD IS COMPUTED. Headline and Detail come from DescribeEnforcementPosture,
+               reached through the narrow read-only IRbacEnforcementPostureAccessor the shell
+               injects instead of the full RbacService — it is backed by the RbacService
+               singleton, so this is the same object the log writes and the Settings banner
+               renders, and the three cannot disagree. Injecting the accessor rather than the
+               service keeps the holder-pin's three administration pages exact and leaves this
+               banner no way to reach a gate decision. No literal claim about enforcement lives
+               in this markup; only a navigation instruction to the recovery surface, which
+               stays reachable on loopback via break-glass.
+
+               ⚠ AMENDED 2026-09-07 (Adrian's fresh-eyes ruling of 2026-09-06, "accept and be
+               loud"): the paragraph above used to end "never on Off/Enforcing", and Off no
+               longer qualifies. An unconfigured install serves the bootstrap hatch as a full
+               administrator (every caller from this machine on the desktop; on a browser host, only a
+               proved member of the Administrators group, INV-8h). Nothing here refuses that — it is the bootstrap hatch,
+               it is deliberate, and it is how a first administrator gets set up — but it was
+               visible only on a Settings page nobody had a reason to open. So Off gets its OWN
+               arm below: its own class, a warning rather than an error, and no dismiss control,
+               because a posture that persists must not be silenced by a click. Enforcing stays
+               silent; a banner that is always on is not a banner. *@
+            @if (rbacPosture.IsProblem)
+            {
+                <div class="rbac-admission-banner" role="alert" aria-live="assertive">
+                    <div class="rbac-admission-banner-row">
+                        <i class="fa-solid fa-shield-halved rbac-admission-banner-icon"></i>
+                        <div>
+                            <strong>@rbacPosture.Headline</strong>
+                            @if (!string.IsNullOrEmpty(rbacPosture.Detail))
+                            {
+                                @* The separator is emitted from the expression, not written
+                                   as a leading space in markup: Blazor trims markup whitespace inside
+                                   the span before the @-expression, so a literal " " reached the page
+                                   with the headline butted straight against the detail. *@
+                                <span>@($"\u00A0{rbacPosture.Detail}")</span>
+                            }
+                            @* Approved text 11 (Adrian 2026-11-24, R13; lane bundle-u8-lan-sign-in): on a shipped host
+                               Settings needs a Windows sign-in by a member of the local Administrators group (INV-8h).
+                               The test-only host model keeps today's words. Guard: RecoveryTextsTests. *@
+                            @if (HostInfo.LoopbackRequiresLocalAdministrator)
+                            {
+                                <div class="rbac-admission-banner-recovery">
+                                    To repair or re-seed access control, sign in with Windows on this box as a member of its Administrators group and open
+                                    <a href="@RouteConstants.Settings" class="rbac-admission-banner-link">Settings &gt; Security &amp; Access</a>,
+                                    or restore the named file from a backup.
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="rbac-admission-banner-recovery">
+                                    To repair or re-seed access control, open
+                                    <a href="@RouteConstants.Settings" class="rbac-admission-banner-link">Settings ▸ Security &amp; Access</a>
+                                    on this box, or restore the named file from a backup.
+                                </div>
+                            }
+                        </div>
+                    </div>
+                </div>
+            }
+            else if (rbacPosture.Kind == SQLTriage.Data.Services.RbacService.PostureKind.Off)
+            {
+                @* The bootstrap-admin posture, named on every routed page. Every word is
+                   COMPUTED, exactly as above: Headline and Detail come from the same
+                   DescribeEnforcementPosture the log line and the Settings page read, so this
+                   banner cannot claim a state the service did not establish — and in
+                   particular the "only for connections from this machine" scope is the
+                   service's sentence, not this markup's. *@
+                <div class="rbac-bootstrap-banner" role="alert" aria-live="polite">
+                    <div class="rbac-bootstrap-banner-row">
+                        <i class="fa-solid fa-triangle-exclamation rbac-bootstrap-banner-icon"></i>
+                        <div>
+                            <strong>@rbacPosture.Headline</strong>
+                            @if (!string.IsNullOrEmpty(rbacPosture.Detail))
+                            {
+                                @* The separator is emitted from the expression, not written
+                                   as a leading space in markup: Blazor trims markup whitespace inside
+                                   the span before the @-expression, so a literal " " reached the page
+                                   with the headline butted straight against the detail. *@
+                                <span>@($"\u00A0{rbacPosture.Detail}")</span>
+                            }
+                            <div class="rbac-bootstrap-banner-recovery">
+                                To set up the first administrator, open
+                                <a href="@($"{RouteConstants.Settings}?tab=security")" class="rbac-bootstrap-banner-link">Settings ▸ Security &amp; Access</a>
+                                on this box. This notice clears itself once access control is switched on.
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            }
+
+            @* ── Require HTTPS from other machines is on, but HTTPS is not working (I4, lane bundle-u8-lan-sign-in) ──
+               Approved text 5. Re-evaluated on every render (the HTTPS state can change after start-up; the setting
+               cannot). Not while the probe is still running (Unknown): a healthy host must not say HTTPS is not
+               working. R4: shown only to a caller who may open Settings, an operator matter. No WebListenerInfo (the
+               desktop window): no notice. Guard: HttpsRequirementNoticeTests. *@
+            @if (HttpsRequirementNoticeShown)
+            {
+                <div class="page-notice-bar page-notice-bar--https-required" role="status"><span>@SQLTriage.Data.Services.HttpsRequirementNotice.Text</span></div>
+            }
+
+            @* Bundle-state banner — the orange "Not Activated" warning on every page when both
+               Full + Free bundle decryption failed at boot. The Free-tier pill renders in the header
+               (HeaderPill="true" in the toolbar above). *@
+            <FreeStateBanner />
+            <AlertNotificationBanner />
+
+            @* ── First-launch welcome-tour CTA: an in-flow member of the stack, never an overlay ── *@
+            @if (_showWelcomeTourCta)
+            {
+                <ShellGate Permission="settings">
+                <div class="welcome-tour-cta" role="dialog" aria-labelledby="welcome-tour-cta-title">
+                    <h4 id="welcome-tour-cta-title" class="welcome-tour-cta-title">
+                        <i class="fa-solid fa-compass"></i> New here?
+                    </h4>
+                    <p class="welcome-tour-cta-body">
+                        Take a 60-second guided tour of the 7 surfaces you'll use most. You can skip or pause at any time.
+                    </p>
+                    <div class="welcome-tour-cta-controls">
+                        <button class="welcome-tour-btn welcome-tour-btn-ghost" @onclick="DismissWelcomeTourCta">
+                            No thanks
+                        </button>
+                        <button class="welcome-tour-btn welcome-tour-btn-primary" @onclick="StartWelcomeTour">
+                            Take the tour
+                        </button>
+                    </div>
+                </div>
+                </ShellGate>
+            }
+        </div>
+    }
+
+    /// <summary>
+    /// May this circuit write the INSTALL's settings?
+    ///
+    /// <para>Plain <c>IsAuthorized</c>, not break-glass: round 1 scoped break-glass to Settings
+    /// and Onboarding, and the one control here that carries it is the Settings shortcut above,
+    /// which is the console route into the page that can undo a bad RBAC configuration. The
+    /// first-run overlays are not that; they are switches, and a denied caller should see the
+    /// shell without them.</para>
+    ///
+    /// <para>On an unconfigured install reached over loopback this is still true (bootstrap
+    /// eligibility), so the real first-run path is unaffected.</para>
+    /// </summary>
+    private bool MayChangeInstallSettings => UserState != null && UserState.IsAuthorized("settings");
+
+    /// <summary>
+    /// I2 (lane bundle-u8-lan-sign-in, approved text 3, R10): the header user button names the role the caller's rights
+    /// come from (AppUserState.DisplayRole), capitalised: "Admin", "Operator", "Viewer". No new words.
+    /// Guard: EffectiveRoleTests.The_header_reads_Admin_for_the_proved_administrator_and_Viewer_for_a_viewer.
+    /// </summary>
+    private static string RoleLabel(string? role)
+        => string.IsNullOrEmpty(role) ? "Admin" : char.ToUpperInvariant(role[0]) + role[1..];
+
+    /// <summary>
+    /// I4: the HTTPS-required notice shows when this host's WebListenerInfo (optional; the desktop container has none)
+    /// has measured its HTTPS state (not Unknown), the setting is on while HTTPS is not Live, and the caller may open
+    /// Settings (R4).
+    /// </summary>
+    private bool HttpsRequirementNoticeShown
+    {
+        get
+        {
+            var info = Services.GetService(typeof(SQLTriage.Data.Services.WebListenerInfo)) as SQLTriage.Data.Services.WebListenerInfo;
+            return info is not null
+                   && info.HttpsState != SQLTriage.Data.Services.HttpsListenerState.Unknown
+                   && SQLTriage.Data.Services.HttpsRequirementNotice.ShouldWarn(info.RequireHttpsFromOtherMachines, info.HttpsState, info.HttpsPort)
+                   && UserState.IsAuthorized("settings");
+        }
+    }
+
+    /// <summary>I3: set once the layout has asked the browser to leave, so it asks once.</summary>
+    private bool _leaving;
+
+    /// <summary>
+    /// I3 (lane bundle-u8-lan-sign-in): this circuit's sign-in was signed out (in any browser). Read on every layout
+    /// render (every navigation, and the 30 s timer below), which is what bounds how long a signed-out tab stays.
+    /// </summary>
+    private bool SignedOutNow => UserState.IsResolved && UserState.IsSignedOut;
+
+    /// <summary>
+    /// True while the caller is on /servers — where the page opens its own Add Server dialog.
+    /// Read on every render; <see cref="OnLocationChanged"/> forces one when the route moves.
+    /// </summary>
+    private bool OnServerManagementPage =>
+        Navigation.ToBaseRelativePath(Navigation.Uri)
+                  .TrimStart('/')
+                  .StartsWith("servers", StringComparison.OrdinalIgnoreCase);
+
+    private ErrorBoundary? _pageErrorBoundary { get; set; }
+    [Inject] private NavigationManager Navigation { get; set; } = null!;
+    [Inject] private IJSRuntime JS { get; set; } = null!;
+    [Inject] private ILogger<MainLayout> Logger { get; set; } = null!;
+    private bool showShortcuts = false;
+    private bool _afterFirstRender = false;
+    private bool _showOnboarding    = false;
+    private bool _showWelcomeTourCta = false;
+    private bool _showReleaseNotes  = false;
+    private bool _updateAvailable   = false;
+    private UpdateInfo? _updateInfo;
+    private bool _maintenanceActive = false;
+    private string _maintenanceUntilText = "";
+    private System.Timers.Timer? _maintenanceTimer;
+
+    private async Task GoBack()
+    {
+        await JS.InvokeVoidAsync("history.back");
+    }
+
+    private async Task GoForward()
+    {
+        await JS.InvokeVoidAsync("history.forward");
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Resolve the current user's role for this circuit BEFORE any page renders.
+        // WPF desktop mode: sets Admin synchronously (no network). Server mode:
+        // fetches role from /auth/me. Without this, AppUserState.Role falls back
+        // to Viewer and every Admin-gated page (Settings, Servers, AlertingConfig,
+        // AuditLogViewer, ServerDocs, ServiceManagement) shows "restricted to Admin".
+        await UserState.InitAsync();
+
+        // Push a correlation ID into Serilog LogContext for this circuit/request
+        _ = CorrelationAccessor.PushToLogContext();
+        // Show onboarding wizard whenever there are no servers configured
+        if (ConnectionManager.GetConnections().Count == 0)
+        {
+            _showOnboarding = true;
+        }
+        else
+        {
+            // Show What's new when its text has changed since the install last closed it (if the user hasn't
+            // turned it off). ReleaseNotesKey.Current() is the ONE key all three sites read (ReleaseNotesTriggerTests).
+            var releaseNotesKey = ReleaseNotesKey.Current();
+            if (!string.IsNullOrEmpty(releaseNotesKey)
+                && UserSettings.GetLastSeenVersion() != releaseNotesKey
+                && UserSettings.GetShowReleaseNotesOnUpdate())
+                _showReleaseNotes = true;
+        }
+
+        // Kick off a background update check; banner appears if a newer version is found
+        AutoUpdate.OnUpdateAvailable += OnUpdateFound;
+        AutoUpdate.StartBackgroundCheck();
+
+        // I3 (lane bundle-u8-lan-sign-in): this 30 s re-render is also what makes a signed-out tab leave. Guard: MainLayoutSignedOutRenderTests. Do not remove it without replacing that trigger.
+        // Poll maintenance window state every 30 seconds
+        RefreshMaintenanceState();
+        _maintenanceTimer = new System.Timers.Timer(30_000);
+        _maintenanceTimer.Elapsed += (_, _) => _ = InvokeAsync(() => { RefreshMaintenanceState(); StateHasChanged(); });
+        _maintenanceTimer.AutoReset = true;
+        _maintenanceTimer.Start();
+
+        // OnServerManagementPage is read during render; without this the wizard would keep
+        // rendering after a client-side navigation ONTO /servers, which is the overlap being fixed.
+        Navigation.LocationChanged += OnLocationChanged;
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) =>
+        _ = InvokeAsync(StateHasChanged);
+
+    private void RefreshMaintenanceState()
+    {
+        var windows = ChannelService.GetAlertWindows();
+        _maintenanceActive = windows.IsMaintenanceActive;
+        if (!_maintenanceActive)
+        {
+            _maintenanceUntilText = "";
+            return;
+        }
+        if (windows.IsManualMaintenanceActive && windows.MaintenanceActiveUntil.HasValue)
+            _maintenanceUntilText = $" — all alerts suppressed until {windows.MaintenanceActiveUntil.Value:HH:mm}";
+        else
+            _maintenanceUntilText = " — scheduled window";
+    }
+
+    private static int _firstRenderLogged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // I3: a signed-out circuit leaves for the sign-in page, which shows approved text 6 there.
+        if (!_leaving && SignedOutNow)
+        {
+            _leaving = true;
+            Navigation.NavigateTo("/auth/login?signedout=1", forceLoad: true);
+            return;
+        }
+
+        if (firstRender)
+        {
+            _afterFirstRender = true;
+            // Lane boot-splash-real-progress (F2): the start screen in wwwroot/index.html shows from BlazorWebView
+            // creation until this first render, and this line is how that span is measured. Once per process: server
+            // mode renders this layout once per circuit.
+            if (System.Threading.Interlocked.Exchange(ref _firstRenderLogged, 1) == 0)
+                Logger.LogInformation("[STARTUP] First render");
+            // Apply UX global classes to body
+            try
+            {
+                // The one client-side owner of the switch is window.uiMotion (bgConfig.js).
+                await JS.InvokeVoidAsync("uiMotion.set", UserSettings.GetEnableAnimations());
+            } catch { /* pre-render */ }
+            
+            // Show welcome-tour CTA on first launch (or whenever the flag is
+            // false). Only triggered AFTER any onboarding wizard has been
+            // dismissed — otherwise the two overlap visually.
+            if (!UserSettings.GetHasSeenWelcomeTour() && !_showOnboarding)
+            {
+                _showWelcomeTourCta = true;
+            }
+            StateHasChanged();
+        }
+        await Task.CompletedTask;
+    }
+
+    // The four handlers below each write an INSTALL-wide persisted flag. The render gates above
+    // mean a denied caller never sees the control — and these guards mean the METHOD refuses even
+    // so, because a control that is only absent from markup is one refactor from present.
+    private void StartWelcomeTour()
+    {
+        if (!MayChangeInstallSettings) return;
+        _showWelcomeTourCta = false;
+        UserSettings.SetHasSeenWelcomeTour(true);
+        Tour.Start();
+        StateHasChanged();
+    }
+
+    private void DismissWelcomeTourCta()
+    {
+        if (!MayChangeInstallSettings) return;
+        _showWelcomeTourCta = false;
+        UserSettings.SetHasSeenWelcomeTour(true);
+        StateHasChanged();
+    }
+
+    private void OnOnboardingComplete()
+    {
+        if (!MayChangeInstallSettings) return;
+        _showOnboarding = false;
+
+        // After onboarding, check if a "What's new" notice is also pending
+        // (happens on first-ever install where LastSeenVersion was never set)
+        var releaseNotesKey = ReleaseNotesKey.Current();
+        if (!string.IsNullOrEmpty(releaseNotesKey)
+            && UserSettings.GetLastSeenVersion() != releaseNotesKey
+            && UserSettings.GetShowReleaseNotesOnUpdate())
+            _showReleaseNotes = true;
+
+        // Surface the welcome-tour CTA after onboarding too, if not yet seen.
+        if (!UserSettings.GetHasSeenWelcomeTour())
+            _showWelcomeTourCta = true;
+
+        StateHasChanged();
+    }
+
+    private void OnReleaseNotesClosed(bool dontShowAgain)
+    {
+        if (!MayChangeInstallSettings) return;
+        _showReleaseNotes = false;
+        // Stores the What's new key (version#content hash), not the bare version: ReleaseNotesKey.
+        var releaseNotesKey = ReleaseNotesKey.Current();
+        if (!string.IsNullOrEmpty(releaseNotesKey))
+            UserSettings.SetLastSeenVersion(releaseNotesKey);
+        if (dontShowAgain)
+            UserSettings.SetShowReleaseNotesOnUpdate(false);
+        StateHasChanged();
+    }
+
+    private void OnUpdateFound(UpdateInfo info)
+    {
+        _updateInfo      = info;
+        _updateAvailable = true;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        AutoUpdate.OnUpdateAvailable -= OnUpdateFound;
+        Navigation.LocationChanged -= OnLocationChanged;
+        _maintenanceTimer?.Stop();
+        _maintenanceTimer?.Dispose();
+    }
+
+    // ── Error-boundary correlation ────────────────────────────────────────────
+    // The reference code shown in the error UI is held in a field rather than minted
+    // inside ErrorContent: that fragment re-renders on every pass, so a fresh Guid per
+    // render meant the code the user reads could differ from the one that was recorded.
+    // A new code is minted only when a DIFFERENT exception instance arrives.
+    private Exception? _lastLoggedError;
+    private string _lastErrorCorrId = string.Empty;
+
+    /// <summary>
+    /// INV-8e: an unhandled exception's text reaches the desktop window only. Fails closed: no
+    /// UserState means no details. Guard: MainLayoutErrorBoundaryTests.
+    /// </summary>
+    private bool ShowsTechnicalDetails => UserState is { IsBrowserHostedCaller: false };
+
+    /// <summary>
+    /// Records an error-boundary exception once (ILogger + browser console) and returns the
+    /// correlation code to display. Repeat renders of the same exception reuse the code.
+    /// </summary>
+    private string TrackError(Exception ex)
+    {
+        if (!ReferenceEquals(_lastLoggedError, ex))
+        {
+            _lastLoggedError = ex;
+            _lastErrorCorrId = Guid.NewGuid().ToString("N")[..8];
+            // The durable record: without this the reference code existed only in the
+            // rendered page, so a user quoting it had nothing to match it against.
+            Logger.LogError(ex, "[MainLayout] Unhandled UI error, reference {CorrId}", _lastErrorCorrId);
+            // The console mirror sends the message and stack trace to the CLIENT. In a browser
+            // circuit that is a LAN caller's devtools, so it is the desktop window's only (INV-8e).
+            if (ShowsTechnicalDetails) LogErrorToConsole(ex);
+        }
+        return _lastErrorCorrId;
+    }
+
+    // Best-effort mirror into the WebView2/browser console. TrackError has already made the
+    // durable ILogger record; this is the developer-facing view only.
+    private async void LogErrorToConsole(Exception ex)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("blazorErrorLogger.logError", ex.Message, ex.StackTrace);
+        }
+        catch (Exception jsEx)
+        {
+            // JS interop unavailable (server mode or WebView2 not ready) — non-fatal.
+            // Carry the ORIGINAL exception through: the previous Console.WriteLine reported
+            // only the interop failure, so on a headless host the page error itself was lost.
+            Logger.LogWarning(jsEx, "[MainLayout] blazorErrorLogger unavailable; original error: {OriginalError}", ex.ToString());
+        }
+    }
+
+    // ToggleThemeAsync removed 2026-07-19: it had no call site in this component's markup
+    // (the .theme-toggle-btn button navigates to /settings) and invoked the toggleTheme JS
+    // function that went with the retro-8bit theme.
+
+    // INVARIANT: the only APP-WIDE keyboard shortcuts are Ctrl+K (command palette), ? (this
+    // item 3) to remove every other Ctrl+ key: Ctrl+R/P/E and the Ctrl+1-8/H/Q navigation map went
+    // in lane ui-kill-and-shortcuts. ShortcutsDialog and the About page's Keyboard Shortcuts table list
+    // exactly these three; the Guide and QUICKSTART.md name no key at all. A key added here must be added
+    // to both of those surfaces in the same change. One host-level exception predates the ruling and is not
+    // a Ctrl key: the WPF desktop shell handles F12 window-wide to open WebView2 DevTools (MainWindow.xaml.cs:42). Component-local keys (the command palette's arrows and Enter,
+    // the tour's arrows, DataGrid's Enter and Space, the plan viewer's zoom and pan) are not app-wide
+    // and are not governed by this list. Guarded by DiLifetimeCensusTests'
+    // TheAlwaysRenderedLayoutsKeyHandlerHandlesOnlyCtrlKQuestionMarkAndEsc (behaviour) and its
+    // Tripwire_TheShortcutSurfacesAdvertiseNoCtrlKeyButCtrlK (a character scan of the advertising text).
+    private void HandleKeyDown(KeyboardEventArgs args)
+    {
+        // ? for shortcuts help
+        if (args.Key == "?" && !args.CtrlKey && !args.AltKey)
+        {
+            showShortcuts = !showShortcuts;
+            return;
+        }
+
+        // Esc to close dialogs
+        if (args.Key == "Escape")
+        {
+            showShortcuts = false;
+            return;
+        }
+
+        // Ctrl+K: command palette. Goes through THIS circuit's shortcut bus; the old
+        // CommandPalette.RequestOpen was a public static Action, so the slot was owned by
+        // whichever circuit initialised last and one browser's Ctrl+K opened another's.
+        if (args.CtrlKey && (args.Key is "k" or "K"))
+            ShortcutSvc.TriggerCommandPalette();
+    }
+}
