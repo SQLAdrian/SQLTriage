@@ -13,7 +13,7 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
     <p class="lede">
       <strong>500+ checks</strong>, most mapped to NIST 800-53, CIS Benchmarks, DISA STIG,
       ISO 27001, SOC 2, PCI-DSS, HIPAA. The open alternative to Microsoft SQL Vulnerability
-      Assessment, with deeper coverage. Every check names where its rule comes from. Every control is traceable.
+      Assessment, with deeper coverage. Most checks name where their rule comes from.
     </p>
     <div class="cta-row">
       <a class="btn btn-primary" href="https://www.sqldba.org/get-sqltriage/">Get SQLTriage for Windows</a>
@@ -25,7 +25,7 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
         <span class="label">Audit checks</span>
       </div>
       <div class="hero-meta-item">
-        <span class="num">30+</span>
+        <span class="num">30</span>
         <span class="label">Compliance frameworks</span>
       </div>
       <div class="hero-meta-item">
@@ -46,8 +46,8 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
     <h2 class="section-title">A SQL Server audit tool that produces evidence, not opinions.</h2>
     <p class="section-lede">
       SQLTriage audits your SQL Server estate with read-only checks. It maps most findings to the
-      specific clauses your auditor cares about. It emits a board-ready PDF. Every check names
-      where its rule comes from. While the audit is running, it doubles as a
+      specific clauses your auditor cares about. It emits a board-ready PDF. Most checks name
+      where their rule comes from. While the audit is running, it doubles as a
       monitoring dashboard. The audit is the headline.
     </p>
     <div class="feature-grid">
@@ -57,7 +57,7 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
       </div>
       <div class="card">
         <h3>Evidence-grade citations</h3>
-        <p>Every check names where its rule comes from. 401 of 523 link to the published source: Microsoft Learn, Brent Ozar, the CIS Benchmark and others. Auditors verify; we cite.</p>
+        <p>Most checks name where their rule comes from: Microsoft Learn, Brent Ozar, the CIS Benchmark and others. Auditors verify; we cite.</p>
       </div>
       <div class="card">
         <h3>Maturity roadmap</h3>
@@ -184,14 +184,14 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
           </tr>
           <tr>
             <td>Framework mapping</td>
-            <td class="col-self yes">30+ frameworks</td>
+            <td class="col-self yes">30 frameworks</td>
             <td class="no">None</td>
             <td class="no">None</td>
             <td class="no">None</td>
             <td class="no">Limited</td>
           </tr>
           <tr>
-            <td>Named source per check</td>
+            <td>Named source on most checks</td>
             <td class="col-self yes">Yes</td>
             <td class="no">No</td>
             <td class="partial">Inline only</td>
@@ -247,9 +247,25 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
 <section class="section" id="screenshots">
   <div class="container">
     <div class="section-eyebrow">// in the app</div>
-    <h2 class="section-title">CIO Dashboard, Compliance Map, Maturity Roadmap, Findings Detail.</h2>
-    <p class="section-lede">The audit surface comes first. Monitoring views live one click deeper.</p>
+    <h2 class="section-title">Audit results, Live Timeline, slow queries, Compliance Map.</h2>
+    <p class="section-lede">The audit surface comes first. Monitoring views live one click deeper. Views marked (Full) are in the paid edition only.</p>
     <div class="screenshot-grid">
+      <div class="screenshot">
+        <img src="screenshots/v0996/audit-assessment.webp" alt="Audit Assessment on a SQL Server 2022 lab instance: 538 checks in 20 seconds, 57 findings">
+        <div class="caption"><strong>Audit Assessment</strong>538 checks in 20 seconds on our SQL Server 2022 lab instance; each finding with its check ID, category and severity</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v0996/live-timeline.webp" alt="Live Timeline: working sessions stacked by what they wait on, with SQL Server CPU against the whole machine">
+        <div class="caption"><strong>Live Timeline <span style="color:var(--text-muted);font-weight:400;">(new)</span></strong>Working sessions by what they wait on, and SQL Server CPU against the whole machine</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v0996/live-timeline-blocking.webp" alt="Working sessions: session 53 holds a lock, 107 waits on 53, 108 waits on 107">
+        <div class="caption"><strong>Blocking chain <span style="color:var(--text-muted);font-weight:400;">(new)</span></strong>Who blocks whom, the wait, and how long it has lasted</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v0996/slow-query-recording.webp" alt="Slow-query recording: calls over 500 ms grouped by statement, with the parameter values each run used">
+        <div class="caption"><strong>Slow-query recording <span style="color:var(--text-muted);font-weight:400;">(build 5747 and later)</span></strong>Every call over your threshold, grouped by statement, with its parameter values. Needs No-Pants mode. Not in the free download yet (build 5744 today).</div>
+      </div>
       <div class="screenshot">
         <img src="screenshots/16-risk-register-compliance-mapping-ISO-SOC2-NIST.jpg" alt="Compliance Map — framework coverage and gap analysis across ISO 27001, SOC 2, NIST">
         <div class="caption"><strong>Compliance Map</strong>Framework coverage table with gap analysis across ISO 27001, SOC 2, NIST</div>
@@ -267,24 +283,24 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
         <div class="caption"><strong>Vulnerability Assessment</strong>500+ checks with severity ratings and remediation guidance</div>
       </div>
       <div class="screenshot">
-        <img src="screenshots/8-servers-easily-monitor-50-instances-or-more.jpg" alt="Multi-Server — audit and monitor 50+ SQL Server instances from one place">
-        <div class="caption"><strong>Multi-Server</strong>Audit and monitor 50+ SQL Server instances from one place</div>
+        <img src="screenshots/8-servers-easily-monitor-50-instances-or-more.jpg" alt="Multi-Server — audit many SQL Server instances from one place">
+        <div class="caption"><strong>Multi-Server</strong>Audit many SQL Server instances from one place. The free edition has no instance limit.</div>
       </div>
       <div class="screenshot">
         <img src="screenshots/4-live-sessions.jpg" alt="Live Sessions — active sessions, blocking chains, top queries">
-        <div class="caption"><strong>Live Sessions <span style="color:var(--text-muted);font-weight:400;">(companion)</span></strong>Active sessions, blocking chains, top queries</div>
+        <div class="caption"><strong>Live Sessions <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>Active sessions, blocking chains, top queries</div>
       </div>
       <div class="screenshot">
         <img src="screenshots/15-query-plan-viewer.jpg" alt="Query Plan Viewer — interactive graphical execution plan with per-operator cost">
-        <div class="caption"><strong>Query Plan Viewer <span style="color:var(--text-muted);font-weight:400;">(companion)</span></strong>Interactive graphical plan with per-operator cost and missing-index hints</div>
+        <div class="caption"><strong>Query Plan Viewer <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>Interactive graphical plan with per-operator cost and missing-index hints</div>
       </div>
       <div class="screenshot">
         <img src="screenshots/3-wait-state.jpg" alt="Wait Stats — real-time and historical wait category analysis">
-        <div class="caption"><strong>Wait Stats <span style="color:var(--text-muted);font-weight:400;">(companion)</span></strong>Real-time and historical wait category analysis</div>
+        <div class="caption"><strong>Wait Stats <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>Real-time and historical wait category analysis</div>
       </div>
       <div class="screenshot">
-        <img src="screenshots/14-alerting.jpg" alt="Alerting — 80 alerts, 31 can learn an IQR dynamic baseline, with configurable escalation policies">
-        <div class="caption"><strong>Alerting <span style="color:var(--text-muted);font-weight:400;">(companion)</span></strong>80 alerts, 31 can learn an IQR dynamic baseline, with configurable escalation policies</div>
+        <img src="screenshots/14-alerting.jpg" alt="Alerting — alerts with configurable escalation policies">
+        <div class="caption"><strong>Alerting <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>Alerts with configurable escalation policies</div>
       </div>
     </div>
   </div>
@@ -341,7 +357,7 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
     </div>
     <div class="panel">
       <h3>How is this different from Microsoft SQL Vulnerability Assessment?</h3>
-      <p>Microsoft VA has 87 active rules (measured 2026-09), with no framework mapping, no remediation evidence trail and no maturity model. SQLTriage covers 500+ checks. Every check names where its rule comes from. 401 of 523 link to the published source. Most map to NIST/CIS/ISO/SOC 2/PCI/HIPAA/FedRAMP controls. The boardroom PDF is the output.</p>
+      <p>Microsoft VA has 87 active rules (measured 2026-09), with no framework mapping, no remediation evidence trail and no maturity model. SQLTriage covers 500+ checks. Most name where their rule comes from, and most map to NIST/CIS/ISO/SOC 2/PCI/HIPAA/FedRAMP controls. The boardroom PDF is the output.</p>
     </div>
     <div class="panel">
       <h3>Is the framework mapping defensible to an auditor?</h3>
