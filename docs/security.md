@@ -37,9 +37,15 @@ What SQLTriage explicitly does **not** do:
 - It does not manage certificate lifecycles for the SQL Servers it monitors.
 - It does not install an agent on those servers — every check is a SELECT
   against DMVs from the operator's machine.
-- It does not call home. There is no telemetry endpoint, no licence server,
-  no update beacon. Network traffic during an audit is to the SQL Servers
-  named in the connection list, and nothing else.
+- It makes no call off the box without your yes, from build 5783. There is no
+  telemetry and no licence server. The update check against GitHub releases
+  ships switched off (`Updates:Enabled` false). Builds before 5783, including
+  the free download (5744), have one exception: the WebView2 runtime that draws
+  the window can contact Microsoft 365 on its own when Windows is signed in to
+  Microsoft 365. Build 5783 switches that off; a 60-minute capture saw no
+  connection leave the machine. During an audit, the only traffic is to the SQL
+  Servers in the connection list. Every other outbound call, and its off state,
+  is in the egress inventory in `SECURITY.md`.
 
 It is a single-tenant Windows desktop tool whose security posture is bounded
 by the workstation it runs on.
@@ -230,8 +236,9 @@ using `CredentialProtector.Encrypt` before being persisted to the RBAC config
   The shipped assembly is not obfuscated: no build path applies ConfuserEx2. Do not
   claim obfuscation until a release pipeline actually performs it.
 - **No external network calls during audit.** Checks query DMVs over the
-  existing SQL connection. There is no telemetry, no licence check, no auto-
-  update beacon, and no third-party API in the audit hot path.
+  existing SQL connection. There is no telemetry and no licence check. The
+  update check ships switched off, and nothing outside the SQL connection is in
+  the audit path.
 - **No agent on SQL Server.** SQLTriage needs no installed component on the SQL
   Server host, and its health checks do not write. Its write paths are opt-in
   pages. Full Diagnostics is one of them: it installs helper procedures and

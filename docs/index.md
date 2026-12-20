@@ -73,7 +73,7 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
       </div>
       <div class="card">
         <h3>Live monitoring companion</h3>
-        <p>While the audit is queued, watch wait stats, blocking chains, query plans, and dashboards. The "while you wait" surface, not the headline.</p>
+        <p>While the audit is queued, watch blocking chains, query plans and dashboards, and in the paid editions wait stats and live sessions. The "while you wait" surface, not the headline.</p>
       </div>
     </div>
   </div>
@@ -84,8 +84,8 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
     <div class="section-eyebrow">// frameworks</div>
     <h2 class="section-title">Framework-mapped compliance. Per-control evidence.</h2>
     <p class="section-lede">
-      Most checks declare which framework controls they satisfy. Each mapping is a direct match
-      between the failure mode and the control's published requirement, not a topical label.
+      Most checks name the framework controls they relate to. Each mapping says how close it is:
+      a direct match, or related.
     </p>
     <div class="framework-grid">
       <span class="fw-chip"><strong>NIST</strong>800-53 Rev 5</span>
@@ -248,59 +248,87 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
   <div class="container">
     <div class="section-eyebrow">// in the app</div>
     <h2 class="section-title">Audit results, Live Timeline, slow queries, Compliance Map.</h2>
-    <p class="section-lede">The audit surface comes first. Monitoring views live one click deeper. Views marked (Full) are in the paid edition only.</p>
+    <p class="section-lede">The audit surface comes first. Monitoring views live one click deeper. Views marked (Full) are in the paid edition only. Captured in the v1.0 default Daylight light theme (Live Timeline and slow-query recording below show an earlier dark-theme capture).</p>
+    <div class="screenshot" style="margin: 1.5rem 0;">
+      <img src="sql-server-dba-monitoring-demo.gif" alt="Animated SQLTriage v1.0 product tour in Daylight theme: CIO Dashboard, Audit Assessment, NIST 800-53 Ring Map, Code Hotspots, Disk I/O, Query Execution Plan, Live Wait Stats, and Navigation Map">
+      <div class="caption"><strong>Product tour (Daylight theme)</strong>Walkthrough across CIO Dashboard, Audit Assessment, NIST 800-53 Ring Map, Code Hotspots, Disk I/O, Query Execution Plan, Live Wait Stats, and the Navigation Map</div>
+    </div>
     <div class="screenshot-grid">
       <div class="screenshot">
-        <img src="screenshots/v0996/audit-assessment.webp" alt="Audit Assessment on a SQL Server 2022 lab instance: 538 checks in 20 seconds, 57 findings">
-        <div class="caption"><strong>Audit Assessment</strong>538 checks in 20 seconds on our SQL Server 2022 lab instance; each finding with its check ID, category and severity</div>
+        <img src="screenshots/v100/audit-assessment.webp" alt="Audit Assessment across 3 lab instances: 1,752 checks total (584 checks per server), 935 passed, 149 findings, 0 errors, 97 skipped, 134 warning, 437 info">
+        <div class="caption"><strong>Audit Assessment</strong>584 checks per server (1,752 total across 3 lab instances: 935 passed, 149 findings, 0 errors), each with its check ID, category and severity</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/cio-dashboard.webp" alt="CIO Dashboard in Daylight theme: Estate Executive Health 73 (Healthy), 32 critical findings, FAACT 0.54, Governance Maturity 70 Gold across 1,087 of 1,752 checks scored">
+        <div class="caption"><strong>CIO Dashboard</strong>Estate Executive Health 73 (Healthy), 32 critical findings, and Governance Maturity 70 Gold across 1,087 of 1,752 scored checks</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/compliance-ring-map.webp" alt="Compliance Ring Map for NIST 800-53 showing hub checks linked to controls and lab instances with traced evidence">
+        <div class="caption"><strong>Compliance Ring Map</strong>NIST 800-53 ring view linking hub checks to controls and instances, with traced evidence paths</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/disk-io.webp" alt="Disk IO drive-lane view on C:\ showing 1.5 TB used of 1.8 TB across 49 files sized by file size, coloured by database, striped logs and dashed tempdb files">
+        <div class="caption"><strong>Disk I/O</strong>C:\ drive lane (1.5 TB used of 1.8 TB, 49 files) grouped by database, striped log files, and dashed tempdb outlines</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/query-plan-viewer.webp" alt="Graphical Query Execution Plan viewer showing multi-statement tabs, implicit convert warnings, ARITHABORT OFF alert, Hash Match and Nested Loops operator costs">
+        <div class="caption"><strong>Query Plan Viewer</strong>Graphical execution plan with statement tabs, implicit convert warnings, and per-operator cost breakdown</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/code-hotspots-cumulative.webp" alt="Code Hotspots cumulative treemap showing 173 executions, 1.8 s CPU, and 130,435 logical reads across 18 databases">
+        <div class="caption"><strong>Code Hotspots</strong>Cumulative CPU treemap across 18 databases (173 executions, 1.8 s CPU, 130,435 reads, monitoring queries left out)</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/query-drilldown.webp" alt="Query drill-down listing the top 25 statements by CPU with executions, duration, logical reads, missing indexes and plan warnings">
+        <div class="caption"><strong>Query drill-down</strong>Top 25 statements by CPU, joined with missing indexes, plan warnings, and blocking/deadlock participation</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/agent-job-timeline.webp" alt="Agent Job Timeline (Last 24 Hours) listing SQL Agent job runs and overlap metrics across 3 instances">
+        <div class="caption"><strong>Agent Job Timeline</strong>SQL Agent job runs over the last 24 hours across 3 instances, showing overlap windows beside server load</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/full-audit.webp" alt="Full Diagnostics showing diagnostic script cards including sp_ineachdb, sp_Blitz, and sp_PerfCheck">
+        <div class="caption"><strong>Full Diagnostics</strong>Diagnostic script runner with sp_ineachdb, sp_Blitz, and sp_PerfCheck cards and CSV export</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/servers.webp" alt="Server Management showing 3 connected lab instances (SQL 2022, SQL 2017, SQL 2025) with update currency as of 2026-12-13">
+        <div class="caption"><strong>Multi-Server</strong>3 connected instances (SQL 2022, SQL 2017, SQL 2025) with cumulative update currency. The free edition has no instance limit.</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/live-sessions.webp" alt="Live Sessions bubble chart displaying 23 active sessions scaled by CPU time">
+        <div class="caption"><strong>Live Sessions <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>23 sessions displayed by CPU time, with quick filters for sleeping, blocked, and low I/O sessions</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/wait-stats.webp" alt="Live Wait Stats with What the waits mean verdict table, cited thresholds from Brent Ozar and Erik Darling, and top wait types bar chart">
+        <div class="caption"><strong>Live Wait Stats <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>Verdict table ("What the waits mean") with cited thresholds and top wait types by total wait time</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/alerting.webp" alt="Alerts view showing 42 active alerts across 3 lab instances with severity badges, values, hits, and acknowledge actions">
+        <div class="caption"><strong>Alerting <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>42 active alerts across 3 instances with severity badges, first/last seen timestamps, and acknowledge actions</div>
+      </div>
+      <div class="screenshot">
+        <img src="screenshots/v100/guide-navigation.webp" alt="SQLTriage Guide and Navigation Map showing 584 audit checks across 30 frameworks and quick-launch surface cards">
+        <div class="caption"><strong>Navigation Map</strong>584 audit checks across 30 frameworks, organised into the 5-group left menu</div>
       </div>
       <div class="screenshot">
         <img src="screenshots/v0996/live-timeline.webp" alt="Live Timeline: working sessions stacked by what they wait on, with SQL Server CPU against the whole machine">
-        <div class="caption"><strong>Live Timeline <span style="color:var(--text-muted);font-weight:400;">(new)</span></strong>Working sessions by what they wait on, and SQL Server CPU against the whole machine</div>
+        <div class="caption"><strong>Live Timeline <span style="color:var(--text-muted);font-weight:400;">(dark theme, Dec 4)</span></strong>Working sessions by what they wait on, and SQL Server CPU against the whole machine</div>
       </div>
       <div class="screenshot">
         <img src="screenshots/v0996/live-timeline-blocking.webp" alt="Working sessions: session 53 holds a lock, 107 waits on 53, 108 waits on 107">
-        <div class="caption"><strong>Blocking chain <span style="color:var(--text-muted);font-weight:400;">(new)</span></strong>Who blocks whom, the wait, and how long it has lasted</div>
+        <div class="caption"><strong>Blocking chain <span style="color:var(--text-muted);font-weight:400;">(dark theme, Dec 4)</span></strong>Who blocks whom, the wait, and how long it has lasted</div>
       </div>
       <div class="screenshot">
         <img src="screenshots/v0996/slow-query-recording.webp" alt="Slow-query recording: calls over 500 ms grouped by statement, with the parameter values each run used">
-        <div class="caption"><strong>Slow-query recording <span style="color:var(--text-muted);font-weight:400;">(build 5747 and later)</span></strong>Every call over your threshold, grouped by statement, with its parameter values. Needs No-Pants mode. Not in the free download yet (build 5744 today).</div>
+        <div class="caption"><strong>Slow-query recording <span style="color:var(--text-muted);font-weight:400;">(Full, dark theme, Dec 4)</span></strong>Every call over your threshold, grouped by statement, with its parameter values. Needs No-Pants mode, a paid-edition setting.</div>
       </div>
       <div class="screenshot">
-        <img src="screenshots/16-risk-register-compliance-mapping-ISO-SOC2-NIST.jpg" alt="Compliance Map — framework coverage and gap analysis across ISO 27001, SOC 2, NIST">
-        <div class="caption"><strong>Compliance Map</strong>Framework coverage table with gap analysis across ISO 27001, SOC 2, NIST</div>
+        <img src="screenshots/13-maturity-roadmap.jpg" alt="Maturity Roadmap - 5-level DBA maturity framework across all servers">
+        <div class="caption"><strong>Maturity Roadmap</strong>5-level DBA maturity framework, per-server progress tracking (earlier capture)</div>
       </div>
       <div class="screenshot">
-        <img src="screenshots/13-maturity-roadmap.jpg" alt="Maturity Roadmap — 5-level DBA maturity framework across all servers">
-        <div class="caption"><strong>Maturity Roadmap</strong>5-level DBA maturity framework, per-server progress tracking</div>
-      </div>
-      <div class="screenshot">
-        <img src="screenshots/9-run-full-sql-audits.jpg" alt="Full SQL Audit — comprehensive health check across all connected instances">
-        <div class="caption"><strong>Full SQL Audit</strong>Comprehensive health check across all connected instances</div>
-      </div>
-      <div class="screenshot">
-        <img src="screenshots/10-microsoft-sql-vulnerability-assessment.jpg" alt="Vulnerability Assessment — 500+ checks, most with framework mapping">
-        <div class="caption"><strong>Vulnerability Assessment</strong>500+ checks with severity ratings and remediation guidance</div>
-      </div>
-      <div class="screenshot">
-        <img src="screenshots/8-servers-easily-monitor-50-instances-or-more.jpg" alt="Multi-Server — audit many SQL Server instances from one place">
-        <div class="caption"><strong>Multi-Server</strong>Audit many SQL Server instances from one place. The free edition has no instance limit.</div>
-      </div>
-      <div class="screenshot">
-        <img src="screenshots/4-live-sessions.jpg" alt="Live Sessions — active sessions, blocking chains, top queries">
-        <div class="caption"><strong>Live Sessions <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>Active sessions, blocking chains, top queries</div>
-      </div>
-      <div class="screenshot">
-        <img src="screenshots/15-query-plan-viewer.jpg" alt="Query Plan Viewer — interactive graphical execution plan with per-operator cost">
-        <div class="caption"><strong>Query Plan Viewer <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>Interactive graphical plan with per-operator cost and missing-index hints</div>
-      </div>
-      <div class="screenshot">
-        <img src="screenshots/3-wait-state.jpg" alt="Wait Stats — real-time and historical wait category analysis">
-        <div class="caption"><strong>Wait Stats <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>Real-time and historical wait category analysis</div>
-      </div>
-      <div class="screenshot">
-        <img src="screenshots/14-alerting.jpg" alt="Alerting — alerts with configurable escalation policies">
-        <div class="caption"><strong>Alerting <span style="color:var(--text-muted);font-weight:400;">(Full)</span></strong>Alerts with configurable escalation policies</div>
+        <img src="screenshots/10-microsoft-sql-vulnerability-assessment.jpg" alt="Vulnerability Assessment - 500+ checks, most with framework mapping">
+        <div class="caption"><strong>Vulnerability Assessment</strong>500+ checks with severity ratings and remediation guidance (earlier capture)</div>
       </div>
     </div>
   </div>
@@ -353,7 +381,7 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
     <div class="panel">
       <h3>Does SQLTriage write to my SQL Server?</h3>
       <p>Not when it runs its health checks. Every check is read-only against DMVs — no agent, no schema change, no extended event session. Connect, scan, leave.</p>
-      <p>Separately, SQLTriage ships opt-in configuration and remediation pages that <em>do</em> write, and they say so: Server Configuration &amp; Hardening runs <code>sp_configure</code>/<code>RECONFIGURE</code>, registry writes and msdb Agent objects; the XEvents page creates and drops event sessions; Remediation applies an approved change. Full Diagnostics installs helper procedures and result tables in master, lists them before it runs, and can remove the procedures and result tables that run created. None of these runs as part of an assessment, on a schedule, or on connect — an operator has to open the page and confirm.</p>
+      <p>Separately, SQLTriage ships opt-in configuration and remediation pages that <em>do</em> write, and they say so: Server Configuration &amp; Hardening runs <code>sp_configure</code>/<code>RECONFIGURE</code>, registry writes and msdb Agent objects; the XEvents page and slow-query recording create and drop event sessions; Remediation applies an approved change; DBA Tools runs the dbatools and PowerShell commands you type. Full Diagnostics installs helper procedures and result tables in master, lists them before it runs, and can remove the procedures and result tables that run created. None of these runs as part of an assessment, on a schedule, or on connect — an operator has to open the page and confirm. SQLTriage starts read-only, so each waits until you turn Read-only off. In the free Community edition only Full Diagnostics and DBA Tools write.</p>
     </div>
     <div class="panel">
       <h3>How is this different from Microsoft SQL Vulnerability Assessment?</h3>
@@ -361,7 +389,7 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
     </div>
     <div class="panel">
       <h3>Is the framework mapping defensible to an auditor?</h3>
-      <p>Yes — that's the whole design. Each control mapping cites the specific clause from the published framework. No "topical adjacency," no copy-paste boilerplate. If your auditor pulls a finding at random and looks up the cited control, the control text says what we claim it says.</p>
+      <p>Each control mapping cites the clause from the published framework and says how close it is: a direct match, or related. A direct match is evidence your auditor can cite. A related mapping helps you find the control, and is not evidence on its own.</p>
     </div>
     <div class="panel">
       <h3>Does it really run as a Windows Service?</h3>
@@ -376,7 +404,7 @@ description: 500+ audit checks for SQL Server, most mapped to NIST, CIS, STIG, I
       <p>GNU GPL v3. Free for commercial use, no per-server fees, no subscription, no feature tiers. Source on GitHub.</p>
     </div>
     <div class="panel">
-      <h3>Why is my alert firing constantly?</h3>
+      <h3>Why is my alert firing constantly? <span style="color:var(--text-muted);font-weight:400;">(Full)</span></h3>
       <p>Alerts use IQR-based dynamic baselines. If a metric is genuinely outside its historical 25–75 percentile range, the alert fires. To tune: open the alert's edit modal, increase <code>NextAlertDelayMinutes</code> to suppress repeated firings, or enable Dry-Run mode (Settings → Alerts) to see what <em>would</em> fire without actually firing.</p>
     </div>
     <div class="panel">

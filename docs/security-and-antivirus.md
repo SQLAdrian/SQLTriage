@@ -41,13 +41,12 @@ take our word for it, here is why it happens and how you can check the file your
    email info@sqldba.org.
 3. **Scan it independently.** Upload the exe to [VirusTotal](https://www.virustotal.com) — it is clean
    across the overwhelming majority of engines, with at most a stray generic heuristic.
-4. **It does not phone home silently.** SQLTriage is **agentless and read-only by default**, and there
-   is no hidden telemetry. It does make a small number of network calls beyond the SQL connections you
-   configure, and every one is either off by default or requires you to configure it: a GitHub
-   release-version check on startup (`Updates:Enabled=false` turns it off), the update download only
-   when you click Apply, the WebView2 runtime installer only if you click Install, and notification
-   calls (email/webhook/PagerDuty/WhatsApp/portal) only for a channel you explicitly configure. The
-   full, code-derived list is `SECURITY.md`'s egress inventory. Watch it with a firewall if you like.
+4. **It does not phone home.** From build 5783 SQLTriage opens no connection off the box without your
+   yes: the update check ships off, uploads and notifications run only for what you set up, and the
+   WebView2 installer asks first. SQLTriage is **agentless and read-only by default**, and there is
+   no telemetry. The free download (5744) predates that: its WebView2 runtime can contact Microsoft
+   365 on its own when Windows is signed in to Microsoft 365. The code-derived list is `SECURITY.md`'s
+   egress inventory. Watch it with a firewall if you like.
 
 ## To allow it
 
